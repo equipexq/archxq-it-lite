@@ -417,6 +417,19 @@ def drawing(viewport, doc: dict, level_id: str, cache: dict):
     return dict(u, segs=hit[1])
 
 
+def seen(viewport, doc: dict, lv: dict, u):
+    """The level's drawing ``u`` as SEEN: a PDF's lines go with their
+    picture — its «Show» off or the level's eye off, both gone (his screen,
+    26/11/2026: the picture hidden, its blue lines stayed over the plan and
+    still pulled the Wall). A DXF's: as always."""
+    if u and u.get("ref") and (
+            lv["id"] in (doc.get("ref_off") or ())
+            or not compat.layer_visible(viewport,
+                                        compat.level_layer(lv["name"]))):
+        return None
+    return u
+
+
 # ---- files -----------------------------------------------------------------------
 def image_aspect(path) -> float | None:
     """An image file's height / width (None: not an image)."""
@@ -459,6 +472,10 @@ def pdf_page(path, page: int) -> dict:
         buf, stride = doc.render(page, *px)
         text = doc.text(page)
         lines = doc.lines(page)
+        # the Reference Generator's PDF says its scale in its title too
+        # (PLANO_PLANTA_LIMPA.md D5): read first, it holds with no legend
+        title = doc.meta("Title") if "Reference Generator" in (
+            doc.meta("Creator") or "") else ""
     img = QImage(buf, px[0], px[1], stride, QImage.Format_RGB32).copy()
     tag = hashlib.sha1(data + b"|%d|%dx%d" % (page, *px)).hexdigest()[:16]
     out = _cache_dir() / f"archxq_pdf_{tag}.png"
@@ -466,4 +483,6 @@ def pdf_page(path, page: int) -> dict:
         if not img.save(str(out), "PNG"):
             raise RuntimeError("its picture could not be written")
     return {"png": out, "aspect": px[1] / px[0], "w_pt": w_pt,
-            "h_pt": h_pt, "scale": R.scale_from_text(text), "lines": lines}
+            "h_pt": h_pt,
+            "scale": (R.scale_from_text(title) if title else None)
+            or R.scale_from_text(text), "lines": lines}

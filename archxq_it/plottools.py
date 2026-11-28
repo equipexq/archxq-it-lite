@@ -469,6 +469,21 @@ class _PlotTool(Tool):
                     painter.setBrush(ink)
                     painter.drawEllipse(c, 5.0, 5.0)
                 painter.setBrush(Qt.NoBrush)
+                name = self.snap_name()
+                if name:                     # …and what it is
+                    f = QFont(painter.font())
+                    f.setPointSize(8)
+                    painter.setFont(f)
+                    m = painter.fontMetrics()
+                    r = QRectF(c.x() + 16, c.y() + 14,
+                               m.horizontalAdvance(name) + 10,
+                               m.height() + 2)
+                    painter.setPen(Qt.NoPen)
+                    painter.setBrush(ink)
+                    painter.drawRoundedRect(r, 3, 3)
+                    painter.setPen(QColor("#ffffff"))
+                    painter.drawText(r, Qt.AlignCenter, name)
+                    painter.setBrush(Qt.NoBrush)
         # live measurements
         font = QFont(painter.font())
         font.setPointSize(9)
@@ -497,6 +512,10 @@ class _PlotTool(Tool):
     def _labels(self):
         """[(segment | None, text, pixel_at | None)] to draw."""
         return []
+
+    def snap_name(self) -> str:
+        """What holds the point (snaptool's tools say it): by the mark."""
+        return ""
 
     def _guides(self):
         """[(from QVector3D, to QVector3D, QColor)]: the alignment the

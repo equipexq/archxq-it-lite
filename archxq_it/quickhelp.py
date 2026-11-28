@@ -94,6 +94,14 @@ QUICK: dict[str, tuple[str, tuple]] = {
         ("Library", "widths, sidewalks, corner radius"),
         ("Placed", "select it: grips · double-click: its window"),
         ("Esc", "done"))),
+    "paving": ("Paving", (
+        ("Library card", "what it is: concrete, pavers, gravel, a deck…"),
+        ("Shape", "a rectangle, point by point, a circle — on the plot"),
+        ("Path", "its axis point after point · Enter ends · C closes"),
+        ("Around the house", "one click on the house — it follows its walls"),
+        ("Height", "0 flush · + raised (a deck) · − sunken (a bed)"),
+        ("Placed", "select it: grips · double-click: its window"),
+        ("Esc", "done"))),
     "profile": ("Profile along", (
         ("Point by point", "click at any height · Enter ends · C closes"),
         ("On a line", "click a line · Alt: only that stretch · Shift: joins "

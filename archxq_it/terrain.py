@@ -745,11 +745,32 @@ def _ccw(loop):
         else list(reversed(loop))
 
 
+def _pavings_of(doc: dict) -> list:
+    """[(paving, pieces)] cut into the ground (paving.py) — none: []."""
+    if not doc.get("pavings"):
+        return []
+    try:
+        from . import paving
+        return paving.built_all(doc)
+    except Exception:  # noqa: BLE001 — the ground as before, never broken
+        import traceback
+        traceback.print_exc()
+        return []
+
+
+def _is_ground(r) -> bool:
+    """A region of the plain ground — no excavation, fill nor paving."""
+    return r["dig"] is None and r.get("pave") is None
+
+
 def build(doc: dict, z0: float, earcut, arrange) -> dict:
     plot = doc["plot"]
     pts, hs = plot["corners"], plot["heights"]
     thick = float(plot.get("thickness", 0.0))
     digs = [_cut_by(d, doc) for d in opened(doc)]
+    # PAVINGS (paving.py, 26/11/2026): regions of the same arrangement,
+    # their own material — none: everything below exactly as before
+    paves = _pavings_of(doc)
     faces, soft = [], set()
     tin = tin_of(plot)
     flat = tin["flat"]
@@ -758,7 +779,7 @@ def build(doc: dict, z0: float, earcut, arrange) -> dict:
     # the arrangement too, so every piece lies in ONE of them — the ground
     # between survey points (a hill, a hollow) is followed exactly, and a
     # pit's wall bends where the ground does
-    whole = bool(digs) and not flat
+    whole = bool(digs or paves) and not flat
     # an excavation dug TO the boundary (support #93, 2026-11-11): the
     # plot's sides go into the arrangement too, so the ground is pieces
     # around it (as ``whole`` above) — a hole can't touch the face's rim
@@ -766,7 +787,9 @@ def build(doc: dict, z0: float, earcut, arrange) -> dict:
                for i in range(len(pts))]
     touched = {i for i, (a, b) in enumerate(sides2d)
                if any(_on_side(p, a, b) for d in digs
-                      for p in top_of(d, doc))}
+                      for p in top_of(d, doc))
+               or any(_on_side(p, a, b) for _pv, ps in paves
+                      for o, hl in ps for loop in [o] + hl for p in loop)}
     edged = bool(touched) and not whole
 
     memo: dict = {}
@@ -782,9 +805,20 @@ def build(doc: dict, z0: float, earcut, arrange) -> dict:
 
     # -- the excavations as regions of one arrangement ----------------------------
     regions, by_dig = [], {d["id"]: [] for d in digs}
+    by_pave = {pv["id"]: [] for pv, _ps in paves}
+    pave_soft = {pv["id"]: set() for pv, _ps in paves}
     bots = {d["id"]: dig_bottoms(d, doc) for d in digs}
     tops = {d["id"]: top_of(d, doc) for d in digs}
-    if digs:
+
+    def pave_at(ip, cover):
+        """The paving a region is of: the LAST drawn over it — none where
+        an excavation is dug (it opens through)."""
+        if not paves or any(not is_fill(d) for d in cover):
+            return None
+        from . import paving
+        return next((pv for pv, ps in reversed(paves)
+                     if paving.inside(ps, ip)), None)
+    if digs or paves:
         segs = []
         if whole:
             done = set()
@@ -805,14 +839,20 @@ def build(doc: dict, z0: float, earcut, arrange) -> dict:
                 segs += [(c[i], c[(i + 1) % len(c)]) for i in range(len(c))]
                 segs += [(c[i], t[i]) for i in range(len(c))
                          if math.dist(c[i], t[i]) > 1e-4]
+        for _pv, ps in paves:
+            for o, hl in ps:
+                for loop in [o] + hl:
+                    segs += [(loop[i], loop[(i + 1) % len(loop)])
+                             for i in range(len(loop))]
         for outer, holes, ip in arrange(segs):
             if ip is None:
                 continue
             cover = [d for d in digs
                      if plotgeo.inside_polygon(ip, tops[d["id"]])]
+            pv = pave_at(ip, cover)
             if not cover:
                 regions.append({"outer": outer, "holes": holes, "ip": ip,
-                                "dig": None})
+                                "dig": None, "pave": pv})
                 continue
             # a cut wins over a fill (one digs through a platform); among
             # cuts the deepest (a ramp meeting a pit: the pit's floor),
@@ -825,9 +865,21 @@ def build(doc: dict, z0: float, earcut, arrange) -> dict:
                 d = max(cover, key=lambda d: bottom_at(d, doc, ip,
                                                        bots[d["id"]]))
             regions.append({"outer": outer, "holes": holes, "ip": ip,
-                            "dig": d})
+                            "dig": d, "pave": pv})
 
     def floor_z(r):
+        """The surface of a region: its excavation's / fill's / the ground
+        — a paving on it raised or sunk by its ``h``."""
+        f = base_z(r)
+        pv = r.get("pave")
+        if pv is None:
+            return f
+        if "zp" not in r:
+            h = float(pv.get("h", 0.0))
+            r["zp"] = (lambda p, f=f, h=h: f(p) + h) if abs(h) > 1e-6 else f
+        return r["zp"]
+
+    def base_z(r):
         """The surface of a region: one plane for all its points, chosen
         by its inside point (a point on its border would be ambiguous)."""
         d = r["dig"]
@@ -859,7 +911,7 @@ def build(doc: dict, z0: float, earcut, arrange) -> dict:
             for a, b in zip(loop, loop[1:] + loop[:1]):
                 side.setdefault(frozenset((_key(a), _key(b))), []).append(k)
     rim = [(a, b) for e, ks in side.items()
-           if sum(1 for k in ks if regions[k]["dig"] is not None) == 1
+           if sum(1 for k in ks if not _is_ground(regions[k])) == 1
            and len(ks) == 1
            for a, b in [tuple(e)]]
     openings = ([o for o, _h, _ip in arrange(rim)]
@@ -882,7 +934,7 @@ def build(doc: dict, z0: float, earcut, arrange) -> dict:
             return False
 
         for e, ks in side.items():
-            if len(ks) == 2 and all(regions[k]["dig"] is None for k in ks):
+            if len(ks) == 2 and all(_is_ground(regions[k]) for k in ks):
                 a, b = tuple(e)
                 if not on_fold(a, b):
                     soft.add(frozenset(((a[0], a[1], gz(a)),
@@ -915,7 +967,7 @@ def build(doc: dict, z0: float, earcut, arrange) -> dict:
                     soft.add(frozenset((a, b)))
     # islands of ground left inside merged excavations: ground on top
     for r in regions:
-        if r["dig"] is None:
+        if _is_ground(r):
             fs, sf = _region_faces(r["outer"], r["holes"], gz, earcut)
             faces += fs
             soft |= sf
@@ -925,16 +977,23 @@ def build(doc: dict, z0: float, earcut, arrange) -> dict:
     dig_soft = {d["id"]: set() for d in digs}
     lowest = None
     for r in regions:
-        if r["dig"] is None:
+        if _is_ground(r):
             continue
         zf = floor_z(r)
         fl, sf = _region_faces(r["outer"], r["holes"], zf, earcut)
-        by_dig[r["dig"]["id"]] += fl
-        dig_soft[r["dig"]["id"]] |= sf
+        if r.get("pave") is not None:            # a paving's surface
+            by_pave[r["pave"]["id"]] += fl
+            pave_soft[r["pave"]["id"]] |= sf
+        else:
+            by_dig[r["dig"]["id"]] += fl
+            dig_soft[r["dig"]["id"]] |= sf
         for f in fl:
             loop = f["loop"] if isinstance(f, dict) else f
             lo = min(p[2] for p in loop)
             lowest = lo if lowest is None else min(lowest, lo)
+        if r["dig"] is None:
+            continue                             # (a paving moves no earth)
+        zf = base_z(r)                 # (a fill's earth: under its paving)
         # earth taken out (a cut) or brought in (a fill): triangles × depth
         sign = -1.0 if is_fill(r["dig"]) else 1.0
         # (at the TRUE floor — not the one drawn 1 cm lower)
@@ -957,8 +1016,21 @@ def build(doc: dict, z0: float, earcut, arrange) -> dict:
         if all(abs(x - y) < EPS for x, y in zip(da, db)):
             continue                                  # level: no wall
         low, high = (ra, rb) if sum(da) < sum(db) else (rb, ra)
+        pave = None
+        if paves and all(abs(base_z(ra)(p) - base_z(rb)(p)) < EPS
+                         for p in (a, b)):
+            # the step is the paving's alone (the same ground / fill under
+            # both sides — else the pit's wall, the fill's edge, as ever):
+            # a raised paving's edge, a sunken one's side
+            hp, lp = high.get("pave"), low.get("pave")
+            if hp is not None and float(hp.get("h", 0.0)) > 0 \
+                    and hp is not lp:
+                pave = hp
+            elif lp is not None and float(lp.get("h", 0.0)) < 0 \
+                    and lp is not hp:
+                pave = lp
         owner = low["dig"] or high["dig"]      # a pit's wall / a fill's edge
-        if owner is None:
+        if owner is None and pave is None:
             continue
         zl, zh = floor_z(low), floor_z(high)
         loop = [(a[0], a[1], zl(a)), (b[0], b[1], zl(b)),
@@ -970,7 +1042,10 @@ def build(doc: dict, z0: float, earcut, arrange) -> dict:
         # raised fill (the ground outside has no outline)
         if not _low_on_right(a, b, low, high):
             loop = list(reversed(loop))
-        by_dig[owner["id"]].append(loop)
+        if pave is not None:
+            by_pave[pave["id"]].append(loop)
+        else:
+            by_dig[owner["id"]].append(loop)
     # -- a pit's water (a pool): one face at its level -------------------------------
     for d in digs:
         f = water_face(d, doc)
@@ -1009,7 +1084,11 @@ def build(doc: dict, z0: float, earcut, arrange) -> dict:
                     continue
             faces.append([bot[i], bot[j], ring[j], ring[i]])
 
-    return {"plot": {"faces": faces, "soft": soft},
-            "digs": [(d, by_dig[d["id"]]) for d in digs],
-            "dig_soft": dig_soft,
-            "volumes": volumes}
+    out = {"plot": {"faces": faces, "soft": soft},
+           "digs": [(d, by_dig[d["id"]]) for d in digs],
+           "dig_soft": dig_soft,
+           "volumes": volumes}
+    if paves:
+        out["paves"] = [(pv, by_pave[pv["id"]]) for pv, _ps in paves]
+        out["pave_soft"] = pave_soft
+    return out

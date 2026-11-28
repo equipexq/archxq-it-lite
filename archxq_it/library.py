@@ -32,6 +32,7 @@ from . import edition
 from . import favourites as FV
 from . import markets as MK
 from . import profiles as PF
+from . import paving as _PV
 
 INK = QColor("#d6d9dd")
 DIM = QColor("#6b7178")
@@ -68,6 +69,9 @@ class Part:
     tip: str = ""
     dflt: object = None           # chips: fn(opts) → the value shown while
     #                               unset (else the first choice)
+    icons: tuple = ()             # icons: each choice's icon (icons.py),
+    #                               in the choices' order — else a window
+    #                               shape's picture (26/11/2026: Paving)
 
 
 @dataclass(frozen=True)
@@ -259,6 +263,20 @@ def _column_set(what) -> dict:
                      column_prof(what))
     return {"section": "poly", "pts": r["pts"], "curves": r.get("curves"),
             "w": r["w"], "d": r["d"], "cbase": "none", "ccap": "none"}
+
+
+_PVH = _PV.HOW_CHOICES
+
+
+def _SURR_GO(now: str) -> Part:
+    """«Surroundings»: Street or Paving — the chips that change the tool
+    (26/11/2026: the street had the shelf alone)."""
+    return Part("_go", "Surroundings", (("street", "Street"),
+                                        ("paving", "Paving")),
+                dflt=lambda _o: now,
+                tip="Street: asphalt, curbs, sidewalks round the plot. "
+                    "Paving: a path, a sidewalk round the house, a deck, "
+                    "gravel, a flower bed — on the ground of the plot")
 
 
 def _size(key, label, lo, hi, step, default, snaps=(), show=None, unit="m",
@@ -508,11 +526,14 @@ def _stone(o) -> bool:
     return o.get("sill_k", "none") == "stone" and not _shop(o)
 
 
+#: a stone sill's side (trim.aired): the open air's, or the other one
+SIDE_TIP = ("Outside: the face that looks at the open air. Inside: the "
+            "other face")
 #: TRIM round a door / window and a STONE SILL under a window (trim.py,
 #: his ask 2026-10-19: the façades' finish — each part its own material)
 TRIM_PARTS = (
     Part("trim", "Trim", (("none", "None"), ("out", "Outside"),
-                          ("both", "Both sides")),
+                          ("in", "Inside"), ("both", "Both sides")),
          tip="A moulding round the opening, standing out of the wall"),
     _size("trim_w", "Trim width", 0.02, 0.40, 0.01, 0.08,
           (0.05, 0.08, 0.10, 0.15), _trimmed,
@@ -523,6 +544,8 @@ TRIM_PARTS = (
 SILL_PARTS = (
     Part("sill_k", "Stone sill", (("none", "None"), ("stone", "Stone")),
          _not_shop, tip="The stone under the window, outside"),
+    Part("sill_side", "Sill side", (("out", "Outside"), ("in", "Inside")),
+         _stone, tip=SIDE_TIP),
     _size("sill_d", "Sill projection", 0.0, 0.20, 0.01, 0.04,
           (0.03, 0.04, 0.05), _stone,
           tip="How far it stands out past the wall's face (or the trim's)"),
@@ -618,7 +641,8 @@ def _host_stone(o) -> bool:
 
 GRID_TRIM_PARTS = (
     Part("op_trim", "Trim", (("none", "None"), ("out", "Outside"),
-                             ("both", "Both sides")), _in_hole,
+                             ("in", "Inside"), ("both", "Both sides")),
+         _in_hole,
          tip="A moulding round its opening, standing out of the wall"),
     _size("op_trim_w", "Trim width", 0.02, 0.40, 0.01, 0.08,
           (0.05, 0.08, 0.10, 0.15), _host_trimmed,
@@ -628,6 +652,9 @@ GRID_TRIM_PARTS = (
           tip="How far it stands out of the wall's face"),
     Part("op_sill_k", "Stone sill", (("none", "None"), ("stone", "Stone")),
          _host_sill_ok, tip="The stone under its opening, outside"),
+    Part("op_sill_side", "Sill side", (("out", "Outside"),
+                                       ("in", "Inside")),
+         _host_stone, tip=SIDE_TIP),
     _size("op_sill_d", "Sill projection", 0.0, 0.20, 0.01, 0.04,
           (0.03, 0.04, 0.05), _host_stone,
           tip="How far it stands out past the wall's face (or the trim's)"),
@@ -1410,7 +1437,8 @@ CATALOG = {
              "Asphalt, curbs and sidewalks — along a side of the plot in "
              "one click, or by its axis; where two meet, the corner turns "
              "round"),),
-        (Part("how", "How", (("plot", "Along the plot"),
+        (_SURR_GO("street"),
+         Part("how", "How", (("plot", "Along the plot"),
                              ("axis", "By axis")),
               tip="Along the plot: click a side of the plot — the street "
                   "runs along it, outside; the next side clicked turns the "
@@ -1439,6 +1467,34 @@ CATALOG = {
                (3.00, 5.00, 8.00),
                tip="Where two streets meet: the curb turns the corner "
                    "round this radius"))),
+    # Surroundings ▸ PAVING (paving.py — Pro, PLANO_PAVIMENTOS.md, his OK
+    # 26/11/2026): a card = what the ground is made of there; HOW it is
+    # drawn (a shape, a path, round the house), its width, its height
+    "paving": Shelf("Surroundings", tuple(
+        # (its height follows the card in ui._paving_pick: a deck 15 cm
+        # up, flush again after it — a height typed by hand stays)
+        Type(c["key"], c["label"], "pave_" + c["key"], {"card": c["key"]},
+             c["tip"])
+        for c in _PV.CARDS),
+        (_SURR_GO("paving"),
+         Part("how", "How", tuple((v, t) for v, t, _i in _PVH),
+              kind="icons", icons=tuple(i for _v, _t, i in _PVH),
+              tip="A shape: a rectangle (from a corner, its centre, rotated), "
+                  "point by point, a circle. Path: its axis point by point, "
+                  "as walls (C closes it into a ring). Around the house: one "
+                  "click on the house — a sidewalk all round its walls"),
+         _size("w", "Width", 0.20, 20.0, 0.05, 1.20,
+               (0.60, 0.90, 1.20, 1.50, 2.00),
+               lambda o: o.get("how") == "path",
+               tip="The path's width — its axis in the middle"),
+         _size("wa", "Width", 0.20, 20.0, 0.05, 1.00,
+               (0.60, 0.80, 1.00, 1.20, 1.50),
+               lambda o: o.get("how") == "around",
+               tip="How far the sidewalk reaches out from the walls"),
+         _size("h", "Height", -0.50, 1.00, 0.01, 0.0,
+               (-0.10, 0.0, 0.05, 0.15),
+               tip="Over the ground (+: a deck, a raised walk) or under it "
+                   "(−: a bed) — 0: flush with the ground"))),
     # Tools ▸ Along a path ▸ PROFILES (along.py — Pro, PLANO_TOOLS_CAMINHO.md
     # 2026-10-29): a card = a profile, and where it comes to sit
     "profile": Shelf("Profiles", tuple(
@@ -2883,6 +2939,50 @@ def _opening_pics() -> dict:
 
 
 PICS.update(_opening_pics())
+
+
+def _pave_pic(p, key: str) -> None:
+    """A paving's card: the ground it IS — its texture itself (IngeTrazo's
+    library image, the one it wears in the Pro), a patch laid in the grass
+    seen from above; no image: its colour (26/11/2026)."""
+    c = _PV.card(key)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor("#4f7f3f"))                       # the grass round it
+    p.drawRoundedRect(QRectF(2, 2, 92, 92), 10, 10)
+    r = QRectF(12, 12, 72, 72)
+    pic = None
+    try:
+        from . import materials as _M
+        for cat in _M.library():
+            for it in cat["items"]:
+                if it["file"] == c["tex"]:
+                    pic = QPixmap(it["path"])
+                    break
+            if pic is not None:
+                break
+    except Exception:  # noqa: BLE001 — its colour, then
+        pic = None
+    path = QPainterPath()
+    path.addRoundedRect(r, 6, 6)
+    p.save()
+    p.setClipPath(path)
+    if pic is not None and not pic.isNull():
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        side = min(pic.width(), pic.height())
+        p.drawPixmap(r, pic, QRectF(0, 0, side, side))
+    else:
+        p.fillRect(r, QColor.fromRgbF(*c["color"]))
+    p.restore()
+    p.setBrush(Qt.NoBrush)
+    p.setPen(_pen(QColor("#2b2f36"), 2))
+    p.drawRoundedRect(r, 6, 6)
+    if c.get("h", 0.0) > 0:                             # raised: its edge
+        p.setPen(_pen(QColor("#2b2f36"), 5))
+        p.drawLine(QPointF(15, 86), QPointF(84, 86))
+
+
+for _c in _PV.CARDS:
+    PICS["pave_" + _c["key"]] = (lambda p, k=_c["key"]: _pave_pic(p, k))
 _cache: dict = {}
 
 
@@ -3332,18 +3432,29 @@ class LibraryPanel(QWidget):
         value = opts.get(part.key) or UNSET.get(part.key)
         group = QButtonGroup(self)
         group.setExclusive(True)
+        if value is None and part.dflt is not None:
+            value = part.dflt(opts)
         for i, (v, text) in enumerate(part.choices):
             on = _same(v, value)
             b = QToolButton()
-            b.setIcon(shape_icon(v, 30, on))
+            if part.icons:
+                from . import icons as _IC
+                b.setIcon(_IC.icon(part.icons[i]))
+            else:
+                b.setIcon(shape_icon(v, 30, on))
             b.setIconSize(QSize(30, 30))
             b.setCheckable(True)
             b.setChecked(on)
             b.setToolTip(text)
             b.setStyleSheet(CHIP_CSS.replace("QPushButton", "QToolButton")
                             .replace("padding: 3px 10px", "padding: 2px"))
-            b.clicked.connect(lambda _c=False, v=v:
-                              self.on_pick(self.key, shape_changes(v, opts)))
+            if part.icons:
+                b.clicked.connect(lambda _c=False, k=part.key, v=v:
+                                  self.on_pick(self.key, {k: v}))
+            else:
+                b.clicked.connect(lambda _c=False, v=v:
+                                  self.on_pick(self.key,
+                                               shape_changes(v, opts)))
             group.addButton(b)
             grid.addWidget(b, i // 5, i % 5)
         grid.setColumnStretch(5, 1)

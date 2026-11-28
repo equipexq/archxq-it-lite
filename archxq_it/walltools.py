@@ -30,6 +30,8 @@ from PySide6.QtCore import Qt
 from . import compat, plottools, walls as W
 from . import place3d as P3
 from .plottools import CLOSE_PX, _PlotTool, _m
+from . import snapcore as SN
+from .snaptool import CoreSnap
 
 PREVIEW_INK = "#e8742c"
 TOOL_NAME = "ArchXQ wall"          # ui knows the wall tools by this name
@@ -277,13 +279,20 @@ class AxisPull:
         painter.restore()
 
 
-class _WallShape(AxisPull):
+class _WallShape(CoreSnap, AxisPull):
     """What every wall tool shares: the options, the walls already on the
     level, the records it makes and the live drawing of them."""
     name = TOOL_NAME
     axq_element = "wall"          # the options bar it belongs to (ui)
     noun = "Wall"
     claimed_keys = frozenset({Qt.Key_C, Qt.Key_Tab})
+
+    def _axis_walls(self) -> list:
+        # (the straight ones are weighed in the engine: ``_near``)
+        out = AxisPull._axis_walls(self)
+        if self.core_on():
+            out = [w for w in out if w.get("kind", "line") != "line"]
+        return out
 
     #: where the building's inside is — the plot's centre (set by ui);
     #: an open run's walls take that side of their FIRST line, and keep it
@@ -311,7 +320,10 @@ class _WallShape(AxisPull):
 
     #: the DXF's «lanes» under the level (tracing.py, 0.15.0 B8) — set by ui
     lanes = None
-    #: a run started in a lane: its width (the wall between the lines)
+    #: a run started in a lane: its thickness — ALWAYS the wall chosen in the
+    #: bar, centred between the lines (his rule, 26/11/2026: «a PDF is only
+    #: a picture, seldom right to the millimetre, a blur already throws it
+    #: off — the thickness is always the one the user picks»)
     t_lane = None
 
     def _rec(self, kind: str, side: int, **geo) -> dict:
@@ -347,21 +359,95 @@ class _WallShape(AxisPull):
                 out.append(r)
         return out
 
+    def core_on(self) -> bool:
+        """Whether the one engine chooses the point (snapcore): a wall point
+        by point or a rectangle — not a curve's. Traced over a PDF / DXF
+        too: the walls already there hold before the drawing's lines (his
+        rule, 26/11/2026 — the run used to switch it off)."""
+        return self.axis_pull and self.axq_element == "wall" \
+                and self.viewport is not None
+
+    def core_centred(self) -> bool:
+        return self._axis_on()
+
+    def core_faces_only(self) -> bool:
+        return not self._axis_on()
+
+    def _line_up_with(self) -> list:
+        """What the cursor lines up with, beside the points placed: the
+        level's walls' ends — for a centred wall, where their centre lines
+        really end / meet (a wall drawn «Inside» ends on its face, not in
+        the corner)."""
+        if self.core_on() and self.core_centred():
+            if self._sn is None:
+                self._core_cands(None)
+            return [[p[0], p[1]] for p in self._sn[1].points
+                    if p[2] == "joint"]
+        return _wall_ends(self.existing)
+
+    #: the last point picked is held by the MODEL — a wall of this level or
+    #: of a ghost level (its centre line, end, face, corner), a guide, the
+    #: host's real snap — not only lined up with one: over a PDF / DXF it
+    #: wins over the drawing's lines (his ask, 26/11/2026: «the walls join,
+    #: one exactly over the other — a PDF is only a picture»)
+    _model_held = False
+
     def _pick(self, ctx) -> list[float]:
         """The cursor; within END_SNAP_M of a wall's end (its line's, or a
         face's corner there), that point exactly. A centred wall over a
-        wall already there: on that wall's centre line (``_axis_pull``)."""
-        p = super()._pick(ctx)
-        q = self._axis_pull(ctx, p, getattr(ctx, "snap", None))
-        if q is not None:
-            return q
+        wall already there: on that wall's centre line."""
+        self._model_held = False
+        if self.core_on():
+            p, held = self._core_pick(ctx)
+            if held:
+                got = self._core_got
+                self._model_held = not got or got.get("kind") not in SN.ORTHO
+                return p
+            # (the host's real snap — an end, a crossing of the model)
+            self._model_held = (getattr(getattr(ctx, "snap", None), "kind",
+                                        "") or "") in plottools.HARD_SNAPS
+        else:
+            p = super()._pick(ctx)
+            q = self._axis_pull(ctx, p, getattr(ctx, "snap", None))
+            if q is not None:
+                self._model_held = True
+                return q
         got = _wall_at(self.existing, p, END_SNAP_M)
-        return [round(got[4][0], 4), round(got[4][1], 4)] if got else p
+        if got:
+            self._model_held = True
+            return [round(got[4][0], 4), round(got[4][1], 4)]
+        return p
+
+    def _core_pick(self, ctx):
+        """(point, held exactly there) by the one engine: the host's real
+        snap, the nearest of what can hold it (snapcore), the curved walls'
+        centre lines, the tool's own rules (45°, the grid)."""
+        pick = super()._pick
+        extra = []
+        self._core_got = None
+        ctx, _k = self._over_opening(ctx)
+        if self.core_centred():
+            ctx, extra = self._centred_ctx(ctx)
+        snap = getattr(ctx, "snap", None)
+        if (getattr(snap, "kind", "") or "") in plottools.HARD_SNAPS:
+            p = self._corner_nearer(ctx, snap, extra)
+            if p is not None:
+                return p, True
+            self._axis_hit = None
+            self._core_got = None
+            return pick(ctx), False
+        p = self._near(ctx, snap, extra)
+        if p is not None:
+            return p, self._core_got["hit"] is not None
+        p = self._base_point(pick, ctx)
+        q = self._axis_pull(ctx, p, snap)
+        return (p, False) if q is None else (q, True)
 
     def _axis_on(self) -> bool:
-        """Only a CENTRED wall, not one traced between a DXF's lines."""
+        """Only a CENTRED wall — one traced between a PDF's / DXF's lines
+        is (centred between them): the walls there pull it too."""
         if self.t_lane:
-            return False
+            return True
         try:
             return self.opts().get("align") == "centre"
         except Exception:  # noqa: BLE001 — no options bar: no pull
@@ -515,19 +601,25 @@ class WallChainTool(_WallShape, _PlotTool):
         self._sync()
 
     def _traced(self, ctx, p):
-        """Over a DXF: p moved to the middle of the lane it is in (a corner:
-        where two lanes' middles cross) — else p."""
+        """Over a DXF / PDF: p moved to the middle of the lane it is in (a
+        corner: where two lanes' middles cross) — else p. A point the MODEL
+        holds (``_model_held``: a wall of this level or a ghost's, a guide…)
+        stays: the walls win over the drawing's lines (his rule,
+        26/11/2026); ``lane`` still says the lane under the cursor."""
         if not self.lanes:
             self.lane = None
             return p
         from . import tracing
         raw = [ctx.world.x(), ctx.world.y()]
-        got = tracing.snap(self.lanes, raw)
+        # (the wall in the bar: a wall with thick layers has lanes one
+        # inside another)
+        got = tracing.snap(self.lanes, raw,
+                           t=self.t_lane or self.opts().get("t"))
         if got is None:
             self.lane = None
             return p
         self.lane = got[1]
-        return got[0]
+        return p if self._model_held else got[0]
 
     def _busy(self) -> bool:
         return bool(self.pts)
@@ -536,7 +628,7 @@ class WallChainTool(_WallShape, _PlotTool):
         return self.pts[-1] if self.pts else None
 
     def _align_sources(self):
-        return list(self.pts) + _wall_ends(self.existing)
+        return list(self.pts) + self._line_up_with()
 
     def _sync(self) -> None:
         self._sync_protocol(self.pts, self.hover)
@@ -591,11 +683,15 @@ class WallChainTool(_WallShape, _PlotTool):
             self._finish_run(closed=True)
             return
         if not self.pts and self.lane is not None:
-            # a run started in a lane: its walls between the drawing's lines
-            self.t_lane = self.lane["w"]
-            compat.flash(self.viewport, "Over the DXF: the wall between its two "
-                         f"lines — {compat.fmt_cm(self.t_lane, 1)}, centred",
-                         4000)
+            # a run started in a lane: its walls centred between the
+            # drawing's lines, as thick as the wall in the bar — never the
+            # drawing's width (his rule, 26/11/2026: a PDF is a picture, a
+            # blur throws its width off; the thickness is the one he picks)
+            t = self.opts().get("t")
+            self.t_lane = float(t) if t else round(self.lane["w"], 3)
+            compat.flash(self.viewport, "Over the drawing: centred between its "
+                         "two lines — "
+                         f"{compat.fmt_cm(self.t_lane, 1)}", 4000)
         self._add(p)
 
     def on_double_click(self, ctx) -> None:
@@ -655,9 +751,9 @@ class WallChainTool(_WallShape, _PlotTool):
 
     def status_clause(self) -> str:
         if not self.pts and self.lanes:
-            return ("Wall: click the first point — over the DXF, between a "
-                    "wall's two lines: it goes in their middle, as wide as "
-                    "they are  ·  Esc = done")
+            return ("Wall: click the first point — over the DXF or PDF, "
+                    "between a wall's two lines: it goes in their middle, "
+                    "as thick as the wall you chose  ·  Esc = done")
         if not self.pts:
             return "Wall: click the first point  ·  Esc = done"
         tail = ("  ·  Tab = other side  ·  Backspace = undo point  ·  "
@@ -704,6 +800,7 @@ class _WallRect(_WallShape):
 def _rect_tool(base):
     class T(_WallRect, base):
         noun = "Walls"
+        core_run = base is plottools.PlotRotRectTool
 
         def __init__(self, on_done, on_cancelled, z, opts, existing):
             base.__init__(self, on_done, on_cancelled)

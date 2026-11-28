@@ -502,6 +502,10 @@ def make(doc: dict, elevations, sheet: dict, style: dict,
         WS.paint(pc, WS.section_parts(doc, elevations, info, (qx, qy),
                                       G["plane"]["normal"][:2], X, Y,
                                       (rx, ry), n <= FR.SYMBOL_SCALE))
+    elif G["plane"] and cut_fill(doc, sheet) == "solid":
+        WS.paint_solid(pc, WS.section_parts(
+            doc, elevations, info, (qx, qy), G["plane"]["normal"][:2], X, Y,
+            (rx, ry), False))
 
     # --- a SECTION through a grid wall (gridwall.py): its rails cut, its
     # glass as a line — the cut's solid fill taken off

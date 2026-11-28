@@ -252,7 +252,8 @@ def reveal_edges(el: dict, mat_of=None) -> set:
     """The edges between an opening's reveal faces of ONE wall with layers
     (marked ``"reveal"`` by structure.layered_faces) that lie in one plane,
     face the same way and wear the same material: the plaster turned into
-    the reveal reads as one face, not a strip per layer (2026-11-01). The
+    the reveal reads as one face, not a strip per layer (2026-11-01) — and
+    its ends' and its shape's cut's (``"wrapped"``: 2026-11-24). The
     line at the frame, between the outer and the inner finish, stays.
     And a layer JOINT's edges round the openings (listed in its
     ``"joint"``: cut 1 mm back from the reveal) — inside the wall, yet
@@ -265,7 +266,8 @@ def reveal_edges(el: dict, mat_of=None) -> set:
     for f in el.get("faces") or ():
         if isinstance(f, dict) and f.get("joint"):
             hide.update(edge_key(a, b) for a, b in f["joint"])
-        if not isinstance(f, dict) or not f.get("reveal"):
+        if not isinstance(f, dict) or not (f.get("reveal")
+                                           or f.get("wrapped")):
             continue
         loop = [tuple(q[:3]) for q in f["loop"]]
         n = _normal(loop) if len(loop) >= 3 else None

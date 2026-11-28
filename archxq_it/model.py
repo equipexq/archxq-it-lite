@@ -76,6 +76,9 @@ DEFAULT_DOC = {
              "survey_dims": None, "contour_dims": None},
     # excavations opened in the plot (see terrain.py for the fields)
     "digs": [],
+    # PAVINGS on the terrain — a path, a sidewalk round the house, a deck
+    # (paving.py for the fields, 26/11/2026): cut into the ground with it
+    "pavings": [],
     # walls, every level's (see walls.py for the fields; + "level": id,
     # "height": "level" | m, "base": m)
     "walls": [],
@@ -233,6 +236,8 @@ def load(raw) -> dict:
                 step = CONTOUR_STEP
             doc["plot"]["contour"] = round(min(max(step, 0.05), 50.0), 3)
     doc["digs"] = _digs(raw.get("digs"))
+    from . import paving as _PV
+    doc["pavings"] = _PV.clean(raw.get("pavings"))
     doc["wall_types"] = wall_types(raw.get("wall_types"))
     # (the records kept aside last time are tried again with the rest — a
     # newer version may read them; what still cannot be read stays aside)
@@ -1007,6 +1012,14 @@ def _underlays(raw, level_ids: set) -> dict:
         # fractions of the page's picture — the reference image named here
         if isinstance(u.get("ref"), str) and u["ref"]:
             out[str(lid)]["ref"] = u["ref"][:200]
+        # how it was read (importdxf: the bar's «Unit»)
+        try:
+            sc = float(u.get("scale") or 0.0)
+            off = [float(v) for v in (u.get("offset") or (0.0, 0.0))]
+            if sc > 0.0 and len(off) == 2:
+                out[str(lid)].update(scale=sc, offset=off)
+        except (TypeError, ValueError):
+            pass
     return out
 
 

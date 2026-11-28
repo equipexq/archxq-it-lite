@@ -190,9 +190,9 @@ BUILDING_ELEMENTS = [
     # all that is OUTSIDE the building, under one name (his ask,
     # 2026-10-25): a street first — paths, parking, gardens later
     ("surroundings", "Surroundings", "surroundings",
-     "Surroundings — a street round the plot: asphalt, curbs and "
-     "sidewalks, along a side of the plot in one click or by its axis; "
-     "where two meet the corner turns round"),
+     "Surroundings — a street round the plot (asphalt, curbs, "
+     "sidewalks), and paving on the plot: a path, a sidewalk round the "
+     "house, a deck, gravel, a flower bed"),
 ]
 
 

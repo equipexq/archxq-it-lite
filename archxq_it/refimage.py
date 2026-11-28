@@ -37,6 +37,11 @@ SUFFIX = " · Reference"
 #: cannot tell them apart — seen live 18/11/2026); 5 cm always reads (the
 #: plan view is parallel: nothing shifts; clicks snap to the PDF's lines)
 LIFT = 0.05
+#: (m) the depth read back at a pixel this near to a face of the model
+#: (and plus this much per metre away: the read-back blurs with distance)
+#: is that face (face_seen)
+SEEN_NEAR = 0.01
+SEEN_FAR = 0.0006
 #: (m) an image's width when it comes in: then it is measured (Measure)
 FIRST_W = 20.0
 #: (m) between two references of one level, side by side (next_corner)
@@ -290,6 +295,22 @@ def weight_layers(items) -> tuple:
     wall = next((n for n in names if by[n] >= 0.05 * total
                  and float(n.split()[0]) > 0.0), "")
     return names, segs, wall
+
+
+def face_seen(t_pic: float, t_read, t_face) -> bool:
+    """A face of the model BEHIND the picture is what a pixel shows — not
+    the picture. Along the camera's ray: ``t_pic`` to the picture,
+    ``t_read`` to what the last frame's depth holds there, ``t_face`` to
+    the nearest face of the model (None: none). The host pushes a picture
+    back in depth, the more the flatter it is seen: seen low, the terrain
+    or a floor a few cm under it is drawn OVER it (his test, 25/11/2026:
+    the terrain made after the PDF took no click). The depth read is then
+    the face's, well behind the picture's own; seen from above it is the
+    picture's (pushed back by a mm or so), and the picture is it."""
+    if t_read is None or t_face is None or t_face <= t_pic:
+        return False
+    tol = SEEN_NEAR + SEEN_FAR * t_face
+    return abs(t_read - t_face) <= tol and t_read - t_pic > tol
 
 
 def segs_in_world(frame, uv_segs) -> list:

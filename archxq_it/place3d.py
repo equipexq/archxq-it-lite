@@ -232,13 +232,19 @@ class OnPlane:
     def _plane_z(self) -> None:
         """A tool whose plane differs in 3D (a beam) moves it here."""
 
+    #: the cursor being read (a tool whose plane depends on where it
+    #: points — the footings', on an excavation's floor)
+    _ctx_now = None
+
     def _pick(self, ctx):
+        self._ctx_now = ctx
         self._plane_z()
         c = plane_ctx(self, ctx)
         self.grazing = c is None
         return super()._pick(ctx if c is None else c)
 
     def on_hover(self, ctx) -> None:
+        self._ctx_now = ctx
         self._plane_z()
         if plane_ctx(self, ctx) is None:
             self.grazing = True
@@ -251,6 +257,7 @@ class OnPlane:
     def _grazes(self, ctx) -> bool:
         """The click's ray grazes the plane: said, and nothing done (a
         tool with an ``on_click`` of its own asks this first)."""
+        self._ctx_now = ctx
         self._plane_z()
         if plane_ctx(self, ctx) is None:
             compat.flash(self.viewport, GRAZE_SAY, 4000)

@@ -36,7 +36,12 @@ from .help import help_button
 from .phases import SYSTEMS
 from .style import BLUE
 
-KIND_LABEL = {"basement": "Basement", "ground": "Ground", "floor": "Floor"}
+# a level's kind: «Ground floor» / «Upper floor», never the bare «Ground» /
+# «Floor» — those words mean the terrain and a floor elsewhere, and a
+# translation can only have one of them (pt «Térreo» was read as «Stands on ▸
+# Ground», 2026-11-27)
+KIND_LABEL = {"basement": "Basement", "ground": "Ground floor",
+              "floor": "Upper floor"}
 
 #: In every editing table: what can be typed in LOOKS like a field
 #: (outline, a lighter fill, blue when typing); what is only information,
@@ -1251,8 +1256,7 @@ class LevelDialog(QDialog):
         self._slab_rows(doc, form)
         gl.addWidget(self.fold_h)
         gl.addWidget(L.hint(
-            KIND_LABEL[lv["kind"]] + (" floor" if lv["kind"] == "ground"
-                                      else "") + " · contains "
+            KIND_LABEL[lv["kind"]] + " · contains "
             + ("nothing yet" if content == 0 else
                f"{content} object" + ("s" if content > 1 else ""))))
         gl.addStretch(1)
@@ -1499,7 +1503,13 @@ class LevelDialog(QDialog):
                  "Click two points of something whose length you know, type "
                  "its real length: the picture takes its scale", True),
                 ("ref_place", "Place",
-                 "Click a point of the picture, then where it goes", True)):
+                 "Click a point of the picture, then where it goes", True),
+                # the Reference Generator (IMG · PDF): a clean plan of this
+                # level made into a PDF or an image (his ask, 26/11)
+                ("gen_ref", "Generate…",
+                 "The Reference Generator: a clean plan of this level — "
+                 "walls, openings, dimensions, your colour — as a PDF or "
+                 "an image", False)):
             b = QPushButton(label)
             b.setObjectName("axqChip")
             b.setToolTip(tip)
@@ -5374,9 +5384,10 @@ class OpeningDialog(QDialog):
         pg, tl2 = L.page()
         self.fold_trim = L.Fold("Trim", f"{self.kind}.trim")
         form = self.fold_trim.form()
-        self.f_trim = L.Chips(width=96)
+        self.f_trim = L.Chips(wrap=2, width=120)   # (four: two to a row)
+        self.f_trim.lay.setColumnStretch(2, 1)
         for val, text in (("none", "None"), ("out", "Outside"),
-                          ("both", "Both sides")):
+                          ("in", "Inside"), ("both", "Both sides")):
             self.f_trim.addItem(text, val)
         self.f_trim.setCurrentIndex(max(0, self.f_trim.findData(k["trim"])))
         self.f_trim.setToolTip("A moulding round the opening, standing out of "
@@ -5401,6 +5412,14 @@ class OpeningDialog(QDialog):
                 1 if k["sill_k"] == "stone" else 0)
             self.f_sill_k.setToolTip("The stone under the window, outside")
             form.addRow("Sill", self.f_sill_k)
+            # its side (his ask, 24/11/2026: «no way to turn it»)
+            self.f_sill_side = L.Chips(width=96)
+            self.f_sill_side.addItem("Outside", "out")
+            self.f_sill_side.addItem("Inside", "in")
+            self.f_sill_side.setCurrentIndex(
+                1 if k.get("sill_side") == "in" else 0)
+            self.f_sill_side.setToolTip(LB.SIDE_TIP)
+            form.addRow("Sill side", self.f_sill_side)
             self.f_sill_sz = {}
             # (not «label»: it names the delete button further down)
             for key, row, tip in (
@@ -5490,6 +5509,7 @@ class OpeningDialog(QDialog):
             w_.valueChanged.connect(self._sync)
         if self.f_sill_k is not None:
             self.f_sill_k.currentIndexChanged.connect(self._sync)
+            self.f_sill_side.currentIndexChanged.connect(self._sync)
             for w_ in self.f_sill_sz.values():
                 w_.valueChanged.connect(self._sync)
         if self.f_type is not None:
@@ -5553,6 +5573,7 @@ class OpeningDialog(QDialog):
         o["trim_d"] = round(self.f_trim_d.value(), 4)
         if self.f_sill_k is not None:
             o["sill_k"] = self.f_sill_k.currentData()
+            o["sill_side"] = self.f_sill_side.currentData()
             for key, f in self.f_sill_sz.items():
                 o[key] = round(f.value(), 4)
         if self.f_type is None:
@@ -5768,13 +5789,14 @@ class OpeningDialog(QDialog):
         self.f_trim_w.setEnabled(on)
         self.f_trim_d.setEnabled(on)
         self.fold_trim.set_pick({"none": "none", "out": "outside",
-                                 "both": "both sides"}[
+                                 "in": "inside", "both": "both sides"}[
                                      self.f_trim.currentData()])
         if self.f_sill_k is not None:
             from . import trim as TR
             can = TR.sill_ok(o, self.kind)
             stone = self.f_sill_k.currentData() == "stone" and can
             self.f_sill_k.setEnabled(can)
+            self.f_sill_side.setEnabled(stone)
             for f in self.f_sill_sz.values():
                 f.setEnabled(stone)
             self.fold_sill.set_pick("stone" if stone else "none")

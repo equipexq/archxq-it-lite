@@ -54,6 +54,10 @@ _W_USE = [
     "<b>Trim</b> round it and a <b>Stone sill</b> under it: in the Library "
     "or the <b>Trim &amp; sill</b> tab. Each part takes a material of its "
     "own in the <b>Material</b> tab: frame, glass, trim, sill.",
+    "The stone sill goes by itself to the face that looks at the open "
+    "air. <b>Sill side</b> › <b>Inside</b> puts it on the other face: "
+    "in the Library (several windows selected: all of them) or the "
+    "<b>Trim &amp; sill</b> tab.",
 ]
 _W_LIMITS = [
     "Straight walls only — a curved wall takes none yet.",
@@ -605,9 +609,11 @@ _SLAB_FIX = [
      "both work."),
     ("«Too small for a slab»",
      "Three corners at least, and an outline more than a few cm across."),
-    ("«A slab is already there — nothing new made»",
-     "<b>Slab from outline</b> makes one slab per outline: the one there "
-     "stays — delete it first to make it again."),
+    ("«There is already a slab here»",
+     "Two slabs one over the other at the same height are not made: "
+     "change the one that is there (its grips, <b>Edit slabs</b>), "
+     "delete it, or give the new one another <b>Top</b>. Side by side "
+     "they may share the strip under a wall."),
 ]
 _SLAB_PLAIN = ("Its <b>Thickness</b> is the bar's: any other number makes "
                "the same slab thinner or thicker.")

@@ -12,6 +12,12 @@
   ``sill_x`` past the opening on each side — as on site. With a trim
   outside, both are counted from the trim (the sill runs past it).
 
+**Outside** is the face that looks at the OPEN AIR (``aired``, 24/11/2026,
+his house: most stone sills stood out into the rooms — the walls' inside
+had been drawn outwards, and nothing turned them): read off the level's
+walls. Between two rooms, or where it can't be told: the wall's own
+outside, as ever. ``sill_side`` = "in" / ``trim`` = "in": the other face.
+
 Each part has a colour of its own (``TRIM_COLOR``, ``SILL_COLOR``): the
 materials tell the parts apart by it (``part_of_color``), so each takes a
 material of its own (the window's «Material» tab).
@@ -23,8 +29,9 @@ from __future__ import annotations
 
 #: the record's keys and their defaults (none: an opening as before)
 DEFAULTS = {"trim": "none", "trim_w": 0.08, "trim_d": 0.03,
-            "sill_k": "none", "sill_d": 0.04, "sill_t": 0.03, "sill_x": 0.03}
-TRIMS = ("none", "out", "both")
+            "sill_k": "none", "sill_side": "out", "sill_d": 0.04,
+            "sill_t": 0.03, "sill_x": 0.03}
+TRIMS = ("none", "out", "in", "both")
 SILLS = ("none", "stone")
 #: (min, max) of each measure, metres
 LIMITS = {"trim_w": (0.02, 0.40), "trim_d": (0.005, 0.15),
@@ -52,7 +59,108 @@ def keys_of(o: dict, kind: str) -> dict:
         except (TypeError, ValueError):
             v = DEFAULTS[k]
         out[k] = round(min(max(v, lo), hi), 4)
+    if s == "stone" and o.get("sill_side") == "in":     # (out: not kept)
+        out["sill_side"] = "in"
     return out
+
+
+#: m — a wall lower than this (a parapet, a planter) closes no room
+ROOM_H = 1.80
+#: m — how far past the wall's face the open air is looked for
+LOOK = 0.15
+_FEET: dict = {}             # the last levels' outlines (a drag's steps)
+
+
+def _foot(mine: list, plans: dict):
+    """The level's walls in plan, what they close filled — where a point
+    is in the house, or in the open air. None: none."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    def high(w) -> bool:
+        h = w.get("height", "level")
+        return h == "level" or float(w.get("base", 0.0) or 0.0) + float(
+            h) >= ROOM_H
+    loops = [pc["outer"] for w in mine if high(w)
+             for pc in plans.get(w["id"]) or ()]
+    key = hash(repr(loops))
+    if key in _FEET:
+        return _FEET[key]
+    polys = []
+    for lp in loops:
+        p = Polygon(lp)
+        polys.append(p if p.is_valid else p.buffer(0))
+    got = None
+    if polys:
+        u = unary_union(polys).buffer(0.02, join_style=2).buffer(
+            -0.02, join_style=2)
+        got = unary_union([Polygon(g.exterior)
+                           for g in getattr(u, "geoms", [u])
+                           if not g.is_empty])
+    while len(_FEET) >= 8:
+        _FEET.pop(next(iter(_FEET)))
+    _FEET[key] = got
+    return got
+
+
+def aired(openings: list, mine: list, plans: dict) -> list:
+    """``openings`` as built: one with a trim or a stone sill in a wall
+    whose INSIDE looks at the open air and whose outside doesn't is marked
+    ``_turned`` (its outside is the wall's other face). None: the very same
+    list. (A wall between two rooms, or with the air on both sides: its
+    own outside.)"""
+    from . import walls as W
+    by = {w["id"]: w for w in mine if w.get("kind", "line") == "line"
+          and not w.get("cw")}
+    ask = [o for o in openings if o.get("wall") in by
+           and (o.get("trim", "none") in ("out", "in")
+                or o.get("sill_k") == "stone")
+           and keys_of(o, o.get("kind", ""))]
+    if not ask:
+        return openings
+    try:
+        from shapely.geometry import Point
+        from shapely.prepared import prep
+        foot = _foot(mine, plans)
+        if foot is None or foot.is_empty:
+            return openings
+        foot, turned = prep(foot), set()
+        for o in ask:
+            w = by[o["wall"]]
+            seg = W.centre(w)
+            n = (-seg.u[1], seg.u[0])
+            inside = 1.0 if float(w.get("side", 1)) >= 0 else -1.0
+            s, c = float(o["pos"]), float(w.get("t", 0.2)) / 2 + LOOK
+            x, y = seg.p0[0] + seg.u[0] * s, seg.p0[1] + seg.u[1] * s
+
+            def air(k) -> bool:
+                return not foot.contains(Point(x + n[0] * c * k,
+                                               y + n[1] * c * k))
+            if air(inside) and not air(-inside):
+                turned.add(o["id"])
+    except Exception:  # noqa: BLE001 — the wall's own outside, as before
+        return openings
+    if not turned:
+        return openings
+    return [dict(o, _turned=True) if o["id"] in turned else o
+            for o in openings]
+
+
+def outward(o: dict, wall: dict) -> float:
+    """Which way its OUTSIDE is, across the wall (its left: +1)."""
+    inside = 1.0 if float(wall.get("side", 1)) >= 0 else -1.0
+    return inside if o.get("_turned") else -inside
+
+
+def trim_sides(k: dict, out: float) -> list:
+    """The faces its trim is on (``out``: ``outward``)."""
+    return {"out": [out], "in": [-out], "both": [out, -out]}.get(
+        k["trim"], [])
+
+
+def sill_at(k: dict, out: float) -> float:
+    """The face its stone sill is on."""
+    return -out if k.get("sill_side") == "in" else out
 
 
 def own_sill(o: dict) -> float:
@@ -76,8 +184,8 @@ def sill_ok(o: dict, kind: str) -> bool:
 #: window it fills — the trim is the hole's): its options' keys → the
 #: host's (2026-10-28)
 HOST = {"op_trim": "trim", "op_trim_w": "trim_w", "op_trim_d": "trim_d",
-        "op_sill_k": "sill_k", "op_sill_d": "sill_d", "op_sill_t": "sill_t",
-        "op_sill_x": "sill_x"}
+        "op_sill_k": "sill_k", "op_sill_side": "sill_side",
+        "op_sill_d": "sill_d", "op_sill_t": "sill_t", "op_sill_x": "sill_x"}
 
 
 def host_opts(o: dict) -> dict:
@@ -128,7 +236,7 @@ def parts(o: dict, seg, z0: float, wall: dict | None,
         return []
     arc = S.door_arch(o, z0, top)
     if arc is not None:
-        return _arch_trim(k, seg, z0 + float(o.get("_lift", 0.0)), wall,
+        return _arch_trim(k, o, seg, z0 + float(o.get("_lift", 0.0)), wall,
                           arc)                 # its jambs from ITS floor
     from . import shapes as SH
     loop = SH.outline(o, z0)
@@ -137,7 +245,9 @@ def parts(o: dict, seg, z0: float, wall: dict | None,
     p0, u = seg.p0, seg.u
     n = (-u[1], u[0])
     t = float(wall.get("t", 0.2))
-    inside = 1.0 if float(wall.get("side", 1)) >= 0 else -1.0
+    outw = outward(o, wall)
+    faces = trim_sides(k, outw)
+    on = sill_at(k, outw)                # the face the stone sill is on
     s0, s1 = o["pos"] - o["w"] / 2, o["pos"] + o["w"] / 2
     zs = z0 + float(o.get("sill", 0.0))
     zt = zs + float(o["h"])
@@ -165,11 +275,11 @@ def parts(o: dict, seg, z0: float, wall: dict | None,
     # stood past a narrower sill, his test window 2026-10-19)
     if stone:
         hd = S.FRAME_DEPTH / 2
-        trimmed = k["trim"] != "none"
+        trimmed = on in faces
         xw = k["trim_w"] if trimmed else 0.0
         xd = k["trim_d"] if trimmed else 0.0
-        c_frame = -inside * hd               # the frame's outer face
-        c_out = -inside * (t / 2 + xd + k["sill_d"])
+        c_frame = on * hd                    # the frame's face
+        c_out = on * (t / 2 + xd + k["sill_d"])
         box(s0 - xw - k["sill_x"], s1 + xw + k["sill_x"], c_frame, c_out,
             zs - k["sill_t"], zs + GAP, SILL_COLOR, along=True)
     # ---- the trim: on the outer face (and the inner one) ------------------
@@ -178,15 +288,13 @@ def parts(o: dict, seg, z0: float, wall: dict | None,
         # a door's trim laps OVER its lining's edge (the frame lines the
         # whole wall: structure.door_lined) — no joint left in sight
         ov = OVERLAP if S.door_lined(o, wall) else 0.0
-        faces = [-inside] + ([inside] if k["trim"] == "both" else [])
         for side in faces:
             c_face = side * t / 2
             ca = c_face - side * GAP          # 1 mm into the wall
             cb = c_face + side * td           # out of it
-            outside = side == -inside
             if not is_win:                    # a door: down to ITS floor
                 zb = z0 + float(o.get("_lift", 0.0))    # (a raised wall's)
-            elif stone and outside:           # on the sill
+            elif stone and side == on:        # on the sill
                 zb = zs + GAP
             else:                             # a piece under it too
                 zb = zs - tw
@@ -214,18 +322,20 @@ def _shaped_trim(k: dict, o: dict, seg, wall: dict, loop: list) -> list:
     p0, u = seg.p0, seg.u
     n = (-u[1], u[0])
     t = float(wall.get("t", 0.2))
-    inside = 1.0 if float(wall.get("side", 1)) >= 0 else -1.0
+    outw = outward(o, wall)
+    faces = trim_sides(k, outw)
+    on = sill_at(k, outw)                # the face the stone sill is on
     out = []
     zs = min(z for _s, z in loop)
     flat_foot = S2.shape_of(o) not in ("circle", "oval")
     stone = k["sill_k"] == "stone" and flat_foot
     if stone:
         s0, s1 = o["pos"] - o["w"] / 2, o["pos"] + o["w"] / 2
-        trimmed = k["trim"] != "none"
+        trimmed = on in faces
         xw = k["trim_w"] if trimmed else 0.0
         xd = k["trim_d"] if trimmed else 0.0
-        ca, cb = sorted((-inside * S.FRAME_DEPTH / 2,
-                         -inside * (t / 2 + xd + k["sill_d"])))
+        ca, cb = sorted((on * S.FRAME_DEPTH / 2,
+                         on * (t / 2 + xd + k["sill_d"])))
         out += S._box(p0, u, n, s0 - xw - k["sill_x"], s1 + xw + k["sill_x"],
                       ca, cb, zs - k["sill_t"], zs + GAP, SILL_COLOR)
     if k["trim"] == "none":
@@ -233,10 +343,10 @@ def _shaped_trim(k: dict, o: dict, seg, wall: dict, loop: list) -> list:
     tw, td = k["trim_w"], k["trim_d"]
     outer = S2.inset(loop, -tw)
     m = len(loop)
-    for side in [-inside] + ([inside] if k["trim"] == "both" else []):
+    for side in faces:
         c_face = side * t / 2
         ca, cb = sorted((c_face - side * GAP, c_face + side * td))
-        lo = zs + GAP if stone and side == -inside else None
+        lo = zs + GAP if stone and side == on else None
         for i in range(m):
             j = (i + 1) % m
             quad = [outer[i], outer[j], loop[j], loop[i]]
@@ -248,7 +358,7 @@ def _shaped_trim(k: dict, o: dict, seg, wall: dict, loop: list) -> list:
     return out
 
 
-def _arch_trim(k: dict, seg, z0: float, wall: dict, arc) -> list:
+def _arch_trim(k: dict, o: dict, seg, z0: float, wall: dict, arc) -> list:
     """An ARCHED door's trim (his test, 2026-10-28: «the trim does not
     work on this door»): the jambs from the floor to where the arch
     springs, then a band round the arch — ``tw`` wide, the curve's own
@@ -260,11 +370,10 @@ def _arch_trim(k: dict, seg, z0: float, wall: dict, arc) -> list:
     p0, u = seg.p0, seg.u
     n = (-u[1], u[0])
     t = float(wall.get("t", 0.2))
-    inside = 1.0 if float(wall.get("side", 1)) >= 0 else -1.0
     tw, td = k["trim_w"], k["trim_d"]
     s0, s1 = sc - r, sc + r
     out = []
-    faces = [-inside] + ([inside] if k["trim"] == "both" else [])
+    faces = trim_sides(k, outward(o, wall))
     for side in faces:
         c_face = side * t / 2
         ca, cb = sorted((c_face - side * GAP, c_face + side * td))

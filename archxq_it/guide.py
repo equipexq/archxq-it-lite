@@ -577,9 +577,9 @@ GUIDES.update({
             "side the cursor is on.",
             "<b>Height</b>: the level's (it follows the level) or "
             "<b>Custom</b> (a low wall, a parapet).",
-            "<b>Base offset</b> (its window) raises the wall — a kitchen or "
-            "a porch a step up: its doors and windows go up with it, a "
-            "window's sill measured from the raised floor.",
+            "<b>Base</b> (the bar; in its window <b>Base offset</b>) raises "
+            "the wall — a kitchen or a porch a step up: its doors and "
+            "windows go up with it, a window's sill measured from the raised floor.",
             "A partition is simply a thinner wall.",
             "To move a wall's end afterwards: <b>Edit walls › Move points</b>"
             ", or <b>Start / End</b> in its window (double-click it).",
@@ -668,6 +668,9 @@ GUIDES.update({
             "Walls on several layers (A-WALL-EXTR, A-WALL-INTR…) are all "
             "read: <b>Layer</b> says <b>All wall layers</b>; pick one there "
             "for its walls only.",
+            "The plan came out far too large or too small? The file says the "
+            "wrong unit (or none): pick the right one under <b>Unit</b> and "
+            "the drawing is resized, before <b>Make walls</b>.",
             "Curved walls are not found yet — draw them by hand. DWG: save "
             "it as DXF first.",
         ],

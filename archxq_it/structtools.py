@@ -24,6 +24,7 @@ from PySide6.QtCore import Qt
 
 from . import compat, plottools, structure as S, walls as W
 from .place3d import OnPlane
+from .snaptool import CoreSnap
 from .plottools import _PlotTool, _m
 from .walltools import WallChainTool
 
@@ -64,7 +65,151 @@ def _upright(viewport, painter, loops, z, rise) -> None:
                   INK, 1.4)
 
 
-class ColumnDrawTool(OnPlane, plottools.PlotRectTool):
+class Live:
+    """Mixin: what pulls a structure tool, read again when the document
+    changes under it — Ctrl+Z left the undone walls' corners and faces, the
+    undone columns' centres in it (24/11/2026)."""
+    #: ui sets it: () → {attribute: its value now}
+    live = None
+    _live_got = None
+
+    def _relive(self) -> None:
+        if self.live is None:
+            return
+        try:
+            got = self.live()
+        except Exception:  # noqa: BLE001 — what it had
+            compat.log_error("structure snaps")
+            return
+        if got is not self._live_got:
+            self._live_got = got
+            for k, v in got.items():
+                setattr(self, k, v)
+
+
+class _Soft(Live, CoreSnap):
+    """Mixin: where the host has no real snap of its own, the point is the
+    ONE engine's (snapcore; PLANO_ALINHAMENTO_UNICO step 4, 25/11/2026) —
+    nothing near: the tool's own rules."""
+    _core_soft = False               # the engine was asked
+
+    @staticmethod
+    def _soft(ctx) -> bool:
+        return (getattr(getattr(ctx, "snap", None), "kind", "") or "") \
+            not in plottools.HARD_SNAPS
+
+    def _pick(self, ctx):
+        self._core_got = None
+        self._core_soft = self.viewport is not None and self._soft(ctx)
+        base = super()._pick
+        if not self._core_soft:
+            return base(ctx)
+        p = self._near(ctx, getattr(ctx, "snap", None))
+        return self._base_point(base, ctx) if p is None \
+            else self._held(p, ctx)
+
+    def _held(self, p, ctx):
+        """The engine's answer (a column: its other side flush too)."""
+        return p
+
+
+class StructSnap(Live, CoreSnap):
+    """What can hold a structure tool's point, weighed by the one engine:
+    the walls' corners, the columns' centres, a footing's point and line,
+    an excavation's corners and sides — beside the ghost's, the guides, red
+    / green. It was one after the other, the first that answered winning."""
+    magnets: list = []
+    axes: list = []
+    pits: list = []
+    MAGNET_PX = 14
+    _smore = None
+    _core_soft = False
+
+    def core_pits(self) -> list:
+        return []
+
+    def core_walls(self) -> list:
+        return []                        # (``magnets`` are their corners)
+
+    def core_more(self) -> list:
+        key = (self._near_z(), tuple(tuple(q) for q in self.magnets),
+               tuple((tuple(a), tuple(b), z) for a, b, z in self.axes),
+               tuple(tuple(map(tuple, p)) for p in self.core_pits()))
+        if self._smore is None or self._smore[0] != key:
+            from . import snapcore as SN
+            c = SN.Cands()
+            for q in self.magnets:
+                if self._on_plane(q[2] if len(q) > 2 else None):
+                    c.point(q, "magnet")
+            for a, b, z in self.axes:
+                if self._on_plane(z):
+                    c.side(a, b, "foot")
+            for poly in self.core_pits():
+                for i, q in enumerate(poly):
+                    c.point(q, "pit")
+                    c.side(q, poly[(i + 1) % len(poly)], "pit")
+            self._smore = (key, c)
+        return [self._smore[1]]
+
+    def _near_z(self):
+        """The plane's height where it tells (3D) — None in the plan."""
+        from . import place3d as P3
+        return round(float(self.z), 4) if P3.in_3d(self.viewport) else None
+
+    def _on_plane(self, z) -> bool:
+        """Whether a footing's point at ``z`` is seen on the tool's plane."""
+        at = self._near_z()
+        return z is None or at is None or abs(float(z) - at) < 1e-3
+
+    def _line_up_with(self) -> list:
+        return [list(p[:2]) for p in self.magnets]
+
+    def _foot_under(self, p):
+        """The top of the footing whose point / line ``p`` is on (None)."""
+        for q in self.magnets:
+            if len(q) > 2 and math.dist(p, q[:2]) <= 2e-4:
+                return float(q[2])
+        for a, b, z in self.axes:
+            f = _foot(p, a, b)
+            if f is not None and math.dist(f, p) <= 2e-4:
+                return float(z)
+        return None
+
+    def _feet_off(self, here):
+        """3D: the footing's point, else line, seen at a height of its own
+        (not the tool's plane) near the cursor → [x, y, z] or None."""
+        best = None
+        for q in self.magnets if here else ():
+            if len(q) > 2 and not self._on_plane(q[2]):
+                px = compat.to_pixel(self.viewport, q[0], q[1], float(q[2]))
+                d = math.dist(here, px) if px else 1e6
+                if d <= self.MAGNET_PX and (best is None or d < best[0]):
+                    best = (d, q)
+        if best is not None:
+            return [round(float(v), 4) for v in best[1][:2]] \
+                + [float(best[1][2])]
+        off = [a for a in self.axes if not self._on_plane(a[2])]
+        return self._axis_snap(here, off) if here and off else None
+
+    def _after_core(self, p, ctx):
+        """The engine chose ``p``: a footing seen at its own top (3D) comes
+        first, as ever; the plane follows the footing it is on."""
+        if self._near_z() is not None:
+            scr = getattr(ctx, "screen", None)
+            hit = self._feet_off((float(scr.x()), float(scr.y()))
+                                 if scr is not None else
+                                 compat.to_pixel(self.viewport, p[0], p[1],
+                                                 self.z))
+            if hit is not None:
+                self._aligned = []
+                self._core_got = None
+                self._on_foot(hit[2])
+                return [hit[0], hit[1]]
+        self._on_foot(self._foot_under(p))
+        return p
+
+
+class ColumnDrawTool(OnPlane, _Soft, plottools.PlotRectTool):
     """DRAW a column: two opposite corners — its size and its place."""
     name = "ArchXQ column"
     axq_element = "column"
@@ -78,14 +223,29 @@ class ColumnDrawTool(OnPlane, plottools.PlotRectTool):
         self.z = z
 
     guides: list = []
+    #: () → the level's walls (ui sets it)
+    existing = staticmethod(lambda: [])
+    core_run = False
+
+    def core_faces_only(self) -> bool:
+        return True                      # its corners go on the faces
 
     def _pick(self, ctx) -> list[float]:
+        self._relive()
         p = super()._pick(ctx)
         self.guides = []
-        if getattr(self, "_aligned", None) or self._guide_hit:
-            return p
-        dx, dy, self.guides = face_pull(self.viewport, self.z, p, [p[0]],
-                                        [p[1]], self.face_x, self.face_y)
+        got = self._core_got
+        if getattr(self, "_aligned", None) or (
+                (got["hit"] == "cross" or got["kind"] == "guide")
+                if got else self._guide_hit):
+            return p                     # (on a wall: its face, its corner)
+        ex, ey = [p[0]], [p[1]]
+        if got and got["kind"] not in ("edge", "face"):
+            raw, _h = self._core_cursor(ctx)      # (off the line: not)
+            ex = ex if abs(p[0] - raw[0]) < 1e-4 else []
+            ey = ey if abs(p[1] - raw[1]) < 1e-4 else []
+        dx, dy, self.guides = face_pull(self.viewport, self.z, p, ex, ey,
+                                        self.face_x, self.face_y)
         return [round(p[0] + dx, 4), round(p[1] + dy, 4)]
 
     def draw_overlay(self, viewport, painter) -> None:
@@ -163,7 +323,7 @@ def draw_guides(viewport, painter, guides, at, z) -> None:
     painter.restore()
 
 
-class ColumnTool(OnPlane, _PlotTool):
+class ColumnTool(OnPlane, StructSnap, _Soft, _PlotTool):
     name = "ArchXQ column"
     axq_element = "column"
     adjust = staticmethod(lambda c: c)   # ui: fitted inside the walls
@@ -241,8 +401,83 @@ class ColumnTool(OnPlane, _PlotTool):
     MAGNET_PX = 14
 
     def _align_sources(self):
-        return [list(S.column_centre(c)) for c in self.existing()] \
+        return [list(q) for q in getattr(self, "pts", None) or []] \
+            + [list(S.column_centre(c)) for c in self.existing()] \
             + [list(p[:2]) for p in self.magnets]
+
+    @property
+    def core_run(self) -> bool:
+        return self.mode == "row"
+
+    def core_pits(self) -> list:
+        return self.pits if self.mode == "row" else []
+
+    def core_more(self) -> list:
+        return super().core_more() + self._flush_cands()
+
+    _sf = None
+
+    def _sides(self):
+        """The column's sides from its point: (left, right, low, high) — or
+        None (round, or not square with the axes)."""
+        try:
+            o = self.opts()
+            if o.get("section") == "round" or float(o.get("angle", 0)) % 90:
+                return None
+            pts = S.column_outline(self._col([0.0, 0.0]), 0.0)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return None
+        xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+        return (round(min(xs), 4), round(max(xs), 4),
+                round(min(ys), 4), round(max(ys), 4))
+
+    def _flush_cands(self) -> list:
+        """Where the column's point goes for a side of it to lie flush with
+        a face (his ask, 2026-10-03): upright and level lines."""
+        sd = self._sides() if self.face_x or self.face_y else None
+        if sd is None:
+            return []
+        key = (sd, tuple(self.face_x), tuple(self.face_y))
+        if self._sf is None or self._sf[0] != key:
+            from . import snapcore as SN
+            c = SN.Cands()
+            for v in self.face_x:
+                for e in sd[:2]:
+                    c.lines.append(((v - e, 0.0), (0.0, 1.0), -1e6, 1e6,
+                                    "flush", None, None))
+            for v in self.face_y:
+                for e in sd[2:]:
+                    c.lines.append(((0.0, v - e), (1.0, 0.0), -1e6, 1e6,
+                                    "flush", None, None))
+            self._sf = (key, c)
+        return [self._sf[1]]
+
+    def _held(self, p, ctx):
+        got, sd = self._core_got, self._sides()
+        if sd is None or got["hit"] == "cross" \
+                or got["kind"] not in ("flush", "axis", "align", "end"):
+            return p
+        raw, _h = self._core_cursor(ctx)   # held one way: the other side
+        for i in (0, 1):
+            if abs(p[i] - raw[i]) < 1e-4:
+                dx, dy, _g = face_pull(
+                    self.viewport, self.z, p,
+                    [p[0] + e for e in sd[:2]] if i == 0 else [],
+                    [p[1] + e for e in sd[2:]] if i == 1 else [],
+                    self.face_x if i == 0 else [],
+                    self.face_y if i == 1 else [])
+                p = [round(p[0] + dx, 4), round(p[1] + dy, 4)]
+        return p
+
+    def _flush_guides(self, p) -> list:
+        """The faces the column at ``p`` lies flush with (drawn)."""
+        sd = self._sides()
+        if sd is None:
+            return []
+        return [("x", v) for v in self.face_x
+                if min(abs(p[0] + e - v) for e in sd[:2]) < 2e-4] \
+            + [("y", v) for v in self.face_y
+               if min(abs(p[1] + e - v) for e in sd[2:]) < 2e-4]
 
     #: the footings' axes ((x, y), (x, y), z top) — ui sets them (as the
     #: beam's: BeamTool._axis_snap)
@@ -296,10 +531,16 @@ class ColumnTool(OnPlane, _PlotTool):
         return colrows.pit_inset(a, b, o, self.pits)
 
     def _pick(self, ctx) -> list[float]:
+        self._relive()
         p = super()._pick(ctx)
         self.guides = []
+        if self._core_soft:
+            p = self._after_core(p, ctx)
+            self.guides = self._flush_guides(p)
+            return p
         if self.viewport is None or self._guide_hit:
             return p
+        # under one of the host's own snaps (an edge's end, a face…)
         here = compat.to_pixel(self.viewport, p[0], p[1], self.z)
         # the exact points first — a wall's corner, a column / a row's point
         # of the level below or above (his ask, 08/11/2026: a column over
@@ -581,7 +822,7 @@ class ColumnTool(OnPlane, _PlotTool):
         super().draw_overlay(viewport, painter)
 
 
-class BeamTool(OnPlane, WallChainTool):
+class BeamTool(OnPlane, StructSnap, WallChainTool):
     """Point by point, like a run of walls: each line a beam, joined to
     the level's other beams by the walls engine (the preview too). In 3D
     it is pointed at its own height — its underside, on the columns' tops
@@ -622,8 +863,37 @@ class BeamTool(OnPlane, WallChainTool):
     def _align_sources(self):
         return super()._align_sources() + [list(p[:2]) for p in self.magnets]
 
+    #: () → the level's walls (ui sets it): a beam over them, a strip under
+    #: them goes on their centre lines, as a centred wall does
+    level_walls = staticmethod(lambda: [])
+
+    def core_on(self) -> bool:
+        return self.viewport is not None
+
+    def core_walls(self) -> list:
+        return list(self.existing())
+
+    def core_under(self) -> list:
+        return list(self.level_walls())
+
+    def core_centred(self) -> bool:
+        # («Insert» left / right: the line drawn is a face — faces hold too)
+        return self.opts().get("insert") not in ("left", "right")
+
+    def core_faces_only(self) -> bool:
+        return False
+
+    def _line_up_with(self) -> list:
+        own = [p for k in (self._sn, self._su) if k for p in k[1].points]
+        return [[p[0], p[1]] for p in own if p[2] in ("joint", "centre")] + (
+            StructSnap._line_up_with(self))
+
     def _pick(self, ctx) -> list[float]:
+        self._relive()
+        self._core_soft = self.viewport is not None and _Soft._soft(ctx)
         p = super()._pick(ctx)
+        if self._core_soft:
+            return self._after_core(p, ctx)
         if self.viewport is None or not (self.magnets or self.axes):
             return p
         here = self._cursor_px(ctx, p)
@@ -682,11 +952,11 @@ class BeamTool(OnPlane, WallChainTool):
                 pass
         return compat.to_pixel(self.viewport, p[0], p[1], self.z)
 
-    def _axis_snap(self, here):
+    def _axis_snap(self, here, axes=None):
         """The nearest point of a footing's axis, within MAGNET_PX on the
         screen — or None."""
         best = None
-        for a, b, z in self.axes:
+        for a, b, z in self.axes if axes is None else axes:
             pa = compat.to_pixel(self.viewport, a[0], a[1], z)
             pb = compat.to_pixel(self.viewport, b[0], b[1], z)
             if not pa or not pb:
@@ -753,7 +1023,102 @@ class BeamTool(OnPlane, WallChainTool):
         return s
 
 
-class PadTool(ColumnTool):
+class PitFloor:
+    """Mixin for the footings' tools: in 3D, over an excavation, the cursor
+    is read on the floor it SEES — not on the level's plane, a metre over
+    it or under it (support #120, 25/11/2026: the point fell up to 1 m off
+    the pit's corner it was on). A run begun there stays at that height."""
+    #: ui sets it: () → [(outline, (x, y) → its floor's height there, its
+    #: lowest floor, (x, y) → the ground's height there)] — the excavations
+    #: this level's footings stand in
+    pit_floors = staticmethod(lambda: [])
+    _pit_z = None
+
+    _read_z = None            # where the cursor is read, now
+
+    def _plane_z(self) -> None:
+        super()._plane_z()
+        z = self._pit_plane()
+        if z is not None and abs(z - self.z) > 1e-9:
+            self.z = z
+            self._sync()
+
+    def _pick(self, ctx):
+        # «on a face» is the host's reading on the plane of the move BEFORE,
+        # and a run begun keeps its plane: on the pit's floor the cursor's
+        # own ray says where it is (a sloping floor too)
+        self._ctx_now = ctx
+        self._plane_z()
+        kind = getattr(getattr(ctx, "snap", None), "kind", None)
+        if self._read_z is not None and kind in (None, "", "on_face"):
+            from . import place3d as P3
+            ray = P3.ray_of(self.viewport, ctx)
+            q = P3.plane_point(ray, self._read_z, 0.5) \
+                if ray is not None else None
+            if q is not None:
+                ctx = P3._OnPlane(ctx, compat.vec(q[0], q[1], self.z))
+        return super()._pick(ctx)
+
+    def _pit_plane(self):
+        """The height of the pit's floor the run stands on — the cursor's,
+        or where it was begun (None: on none). ``_read_z``: the cursor's."""
+        from . import place3d as P3
+        from . import plotgeo
+        self._read_z = None
+        if self.viewport is None or not P3.in_3d(self.viewport):
+            self._pit_z = None
+            return None
+        ray = P3.ray_of(self.viewport, self._ctx_now) \
+            if self._ctx_now is not None else None
+        best = None
+        try:
+            for poly, floor, low, ground in self.pit_floors() if ray else ():
+                room = self._roomy(poly)
+
+                def meets(h, z):         # (sloping: closing in on it)
+                    for _ in range(8):
+                        p = P3.plane_point(ray, z, 0.5)
+                        if p is None or not plotgeo.inside_polygon(p, room):
+                            return None
+                        was, z = z, float(h(p))
+                        if abs(z - was) < 1e-4:
+                            break
+                    return z
+                z = meets(floor, low)
+                # (seen through its opening — not through the ground by it)
+                if z is not None and (best is None or z > best) \
+                        and meets(ground, z) is not None:
+                    best = z
+        except Exception:  # noqa: BLE001 — the level's plane, as ever
+            compat.log_error("the pit's floor")
+            return None
+        self._read_z = best
+        if not self._busy():
+            self._pit_z = best
+        return self._pit_z
+
+    def _core_cursor(self, ctx):
+        # (the cursor is read on the floor it sees: not on the plane)
+        if self._read_z is not None and abs(self._read_z - self.z) > 1e-6:
+            raw = plottools._xy(ctx)
+            return raw, compat.to_pixel(self.viewport, raw[0], raw[1],
+                                        self.z)
+        return super()._core_cursor(ctx)
+
+    @staticmethod
+    def _roomy(poly, by: float = 0.30):
+        """The outline a little larger: a cursor a hair outside the floor's
+        edge is still on it (its corner can be pulled to)."""
+        cx = sum(p[0] for p in poly) / len(poly)
+        cy = sum(p[1] for p in poly) / len(poly)
+        out = []
+        for x, y in poly:
+            d = math.dist((x, y), (cx, cy)) or 1.0
+            out.append((x + (x - cx) / d * by, y + (y - cy) / d * by))
+        return out
+
+
+class PadTool(PitFloor, ColumnTool):
     """A pad footing DRAWN: a click each (his ask, 2026-11-01: on a level
     with no columns the one-click pads made nothing, and nothing could be
     drawn). The column tool's square, pulled onto the columns' centres and
@@ -773,7 +1138,7 @@ class PadTool(ColumnTool):
                 "centred under it  ·  Esc = done")
 
 
-class FootRowTool(ColumnTool):
+class FootRowTool(PitFloor, ColumnTool):
     """FOOTINGS ALONG A PATH (PLANO_LINHA_COLUNAS D, his OK 07/11/2026): the
     columns' row tool — point by point, corners, the first point closes,
     Backspace, the magnets, flush inside an excavation — its squares the
@@ -831,12 +1196,49 @@ class FootRowTool(ColumnTool):
                 "point")
 
 
-class StripTool(BeamTool):
+class StripTool(PitFloor, BeamTool):
     """A strip footing DRAWN point by point, like a run of walls — joined
-    to the level's other strips (L, T, X); width from the bar's «Strip»."""
+    to the level's other strips (L, T, X); width from the bar's «Strip».
+    Along an excavation's side it stands as the bar's Inside / Centre /
+    Outside says (S.strip_aligned)."""
     name = "ArchXQ footing"
     axq_element = "footing"
     noun = "Strip footing"
+    #: the excavations' outlines (ui sets it)
+    pits: list = []
+    PIT_PX = ColumnTool.PIT_PX
+    _metres = ColumnTool._metres
+    _pit_snap = ColumnTool._pit_snap
+
+    def core_pits(self) -> list:
+        return self.pits
+
+    def _pick(self, ctx) -> list[float]:
+        p = super()._pick(ctx)
+        if self._core_soft:              # (weighed with everything else)
+            return p
+        # the excavation's corners and sides (as a row's): the host sees
+        # them only where its own edges show
+        if self.viewport is None or not self.pits or self._guide_hit \
+                or any(math.dist(p, q[:2]) < 1e-6 for q in self.magnets):
+            return p
+        q = self._pit_snap(p)
+        if q is None:
+            return p
+        if not any(math.dist(q, c) < 1e-3 for poly in self.pits
+                   for c in poly):
+            # on a side: the red / green alignment holds along it
+            if self._aligned:
+                return p
+        self._aligned = []
+        return q
+
+    def line_records(self, pts, closed):
+        o = self.opts()
+        return super().line_records(
+            S.strip_aligned(pts, closed, float(o["t"]), self.pits,
+                            o.get("pit", "centre"))
+            if self.pits else pts, closed)
 
     def status_clause(self) -> str:
         return super().status_clause().replace("Beam:", "Strip footing:")
@@ -902,9 +1304,10 @@ def slab_tool(base):
     Points tool — a side drawn as an ARC (A, or the bar's «Arc»): its end
     clicked, then its middle pulled out (or its radius typed + Enter)."""
     chain = base is plottools.PlotPolyTool
+    from .snaptool import CoreSnap
     from .walltools import AxisPull
 
-    class T(AxisPull, base):
+    class T(CoreSnap, AxisPull, base):
         name = "ArchXQ slab"
         axq_element = "slab"
         noun = "Slab"
@@ -920,65 +1323,20 @@ def slab_tool(base):
         #: their own snaps (trim, frame, glass) no longer lead — the wall's
         #: faces' corners do (openingpull; his corner window, 23/11/2026)
         openings = None
-        _op = None                   # (zones, faces' corners), read once
 
         def _axis_on(self) -> bool:
             # a slab and its opening — not a roof (from the faces, overhung)
             return self.axq_element == "slab" \
                 and getattr(self, "bending", None) is None
 
-        def _op_data(self):
-            if self._op is None:
-                from . import openingpull as OP
-                try:
-                    walls = list(self.existing() if callable(self.existing)
-                                 else ())
-                    ops = list(self.openings() if callable(self.openings)
-                               else ())
-                    zs = OP.zones(walls, ops)
-                    self._op = (zs, OP.corners(walls) if zs else [])
-                except Exception:  # noqa: BLE001 — never in the way
-                    self._op = ([], [])
-            return self._op
-
-        def _over_opening(self, ctx):
-            """Over a door's / window's span: the host's snap there (its
-            trim, frame, glass…) let go — the cursor's point instead — and
-            a wall face's corner near the cursor. → (ctx, corner or None)"""
-            from . import openingpull as OP
-            if self.viewport is None or not self._axis_on():
-                return ctx, None
-            zs, cs = self._op_data()
-            if not zs:
-                return ctx, None
-            snap = getattr(ctx, "snap", None)
-            kind = getattr(snap, "kind", "") or ""
-            if kind in OP.KEEP_KINDS:
-                return ctx, None
-            here = plottools._xy(ctx)
-            cur = OP.cursor_on_plane(self.viewport, ctx, self.z)
-            raw = [cur.x(), cur.y()] if cur is not None else here
-            if not (OP.inside(zs, raw) or OP.inside(zs, here)):
-                return ctx, None
-            if kind not in OP.SOFT_KINDS:
-                placed = getattr(self, "pts", None) or ()
-                if OP.on_corner(cs, here) or any(
-                        math.dist(here, q) <= OP.SAME for q in placed):
-                    return ctx, None     # the wall's own / a corner placed
-                if cur is None:
-                    return ctx, None
-                ctx = OP.Unsnapped(ctx, cur)
-            scr = getattr(ctx, "screen", None)
-            if scr is None:
-                return ctx, None
-            k = OP.nearest(cs, (scr.x(), scr.y()),
-                           lambda x, y: compat.to_pixel(self.viewport, x, y,
-                                                        self.z))
-            return ctx, k
+        def core_over_openings(self) -> bool:
+            return self._axis_on()
 
         def _pick(self, ctx) -> list[float]:
+            self._core_got = None
             ctx, k = self._over_opening(ctx)
             if k is not None:            # a wall face's corner: it holds
+                self._core_got = {"kind": "face", "hit": "cross"}
                 self._snap = getattr(ctx, "snap", None)
                 self.diag = None
                 self._aligned = []
@@ -986,9 +1344,38 @@ def slab_tool(base):
                 self._ghost_hit = None
                 self._guide_hit = "cross"
                 return k
-            p = base._pick(self, ctx)
-            q = self._axis_pull(ctx, p, getattr(ctx, "snap", None))
-            return p if q is None else q
+            snap = getattr(ctx, "snap", None)
+            kind = getattr(snap, "kind", "") or ""
+            if not self._axis_on() or self.viewport is None:
+                return base._pick(self, ctx)
+            if kind in plottools.HARD_SNAPS:     # the host's: it holds
+                p = self._corner_nearer(ctx, snap)
+                if p is not None:
+                    return self._square(p)
+                self._axis_hit = None
+                return self._square(base._pick(self, ctx))
+            p = self._near(ctx, snap)
+            if p is not None:
+                return self._square(p)
+            # nothing near: the 45°, the grid, a guide's crossing — and
+            # the curved walls' centre lines
+            p = self._base_point(lambda c: base._pick(self, c), ctx)
+            q = self._axis_pull(ctx, p, snap)
+            return self._square(p if q is None else q)
+
+        core_run = chain or base is plottools.PlotRotRectTool
+
+        def _axis_walls(self) -> list:
+            # (the straight ones are weighed in ``_near``)
+            return [w for w in AxisPull._axis_walls(self)
+                    if w.get("kind", "line") != "line"]
+
+        def _square(self, p):
+            """A hair off the red / green line of a corner placed: on it."""
+            if not chain or not getattr(self, "pts", None):
+                return p
+            from . import snapcore as SN
+            return SN.squared(p, self.pts)
 
         def draw_overlay(self, viewport, painter) -> None:
             self._draw_axis(viewport, painter)

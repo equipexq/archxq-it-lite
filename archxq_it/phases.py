@@ -244,6 +244,8 @@ PRO_ELEMENTS = frozenset({
     "block",
     # «Surroundings»: streets (his OK, 2026-10-25)
     "street", "surroundings",
+    # … and paving on the plot (his OK, 26/11/2026)
+    "paving",
     # Tools ▸ Along a path (his call, 2026-10-29: Pro)
     "along", "profile", "copy",
 })

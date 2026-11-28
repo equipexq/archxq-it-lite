@@ -79,6 +79,40 @@ def _best(e: dict, outlines: list):
     return best if best is not None and area >= 0.3 * src.area else None
 
 
+def _poly(loop):
+    from shapely.geometry import Polygon
+    p = Polygon(loop)
+    return p if p.is_valid else p.buffer(0)
+
+
+def _taken(e: dict, now, olds: list, st: list) -> bool:
+    """Whether ``now`` — the walls round ``e`` as they are — swallowed
+    ANOTHER block of walls that has a slab (a roof) of its own: a wall
+    joining the lift to the house made the lift's little slab the whole
+    floor, over the floor's slab — and an opening then cut one of the two
+    (his house, 24/11/2026). Such a one stays as it is."""
+    try:
+        n, mine = _poly(now), _poly(e["corners"])
+        for o in olds:
+            if _same_outline(o, e["corners"]):
+                continue
+            p = _poly(o)
+            if p.is_empty or n.intersection(p).area < 0.5 * p.area \
+                    or mine.intersection(p).area >= 0.5 * p.area:
+                continue                 # not in it / in it before too
+            for x in st:
+                if x.get("id") == e.get("id") \
+                        or x.get("type") != e.get("type") \
+                        or x.get("level") != e.get("level") \
+                        or len(x.get("corners") or []) < 3:
+                    continue
+                if _poly(x["corners"]).intersection(p).area >= 0.3 * p.area:
+                    return True
+    except Exception:  # noqa: BLE001 — unsure: it follows, as before
+        return False
+    return False
+
+
 def sync(before: dict, doc: dict) -> tuple[dict, int]:
     """(the document with its wall-made slabs / roofs over the walls as
     they are now, how many followed)."""
@@ -101,11 +135,12 @@ def sync(before: dict, doc: dict) -> tuple[dict, int]:
         # now edited by hand)
         if old is None or not _same_outline(old["corners"], e["corners"]):
             continue
-        if not any(_same_outline(e["corners"], c)
-                   for c in _outlines(e, _walls_of(before, lid))):
+        olds = _outlines(e, _walls_of(before, lid))
+        if not any(_same_outline(e["corners"], c) for c in olds):
             continue
         now = _best(e, _outlines(e, _walls_of(doc, lid)))
-        if now is not None and not _same_outline(now, e["corners"]):
+        if now is not None and not _same_outline(now, e["corners"]) \
+                and not _taken(e, now, olds, st):
             moved[e["id"]] = now
     if not moved:
         return doc, 0

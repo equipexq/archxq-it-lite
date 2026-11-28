@@ -62,6 +62,9 @@ SLOTS = {
     # a street (streets.py): each part by the colour it is built with
     "street": (("asphalt", "Asphalt"), ("curb", "Curb"),
                ("walk", "Sidewalk"), ("paint", "Centre line")),
+    # a paving on the terrain (paving.py, 26/11/2026): its top, and the
+    # edge of a raised / sunken one
+    "paving": (("top", "Paving"), ("side", "Edges")),
     # a profile along a path (along.py): the moulding itself
     "profile": (("all", "Profile"),),
     # copies along a path (copies.py): each object keeps its own colours
@@ -82,7 +85,8 @@ PLURAL = {"plot": "plots", "dig": "excavations", "fill": "fills",
           "floor": "floors",
           "footing": "footings", "wall": "walls", "ramp": "ramps",
           "stair": "stairs", "roof": "roofs", "guard": "low walls",
-          "street": "streets", "profile": "profiles", "copy": "copies",
+          "street": "streets", "paving": "pavings",
+          "profile": "profiles", "copy": "copies",
           "shaped": "adopted pieces", "opening": "doors and windows"}
 MAT_PREFIX = "ArchXQ · "
 #: kinds whose faces carry colours of their own on purpose (a door's glass
@@ -514,6 +518,8 @@ def kind_of_id(doc: dict) -> dict:
     out = {"plot": "plot"} if doc.get("plot") else {}
     for d in doc.get("digs") or []:
         out[d["id"]] = "fill" if d.get("kind") == "fill" else "dig"
+    for p in doc.get("pavings") or []:
+        out[p["id"]] = "paving"
     for w in doc.get("walls") or []:
         out[w["id"]] = "wall"
     rooms = doc.get("rooms") or []
@@ -595,6 +601,74 @@ def lift(wtype: dict, els: dict, doc: dict) -> dict:
         if best:
             out[tid] = dict(best)
     return out
+
+
+#: the wall that stands for a TYPE in its window's Material tab (no wall
+#: of the document has it — ids are 8 hex)
+TYPE_WALL = "_type"
+#: …a type not made yet (its window's «Create»)
+NEW_TYPE = "_newtype"
+
+
+def type_doc(doc: dict, tid: str | None, layers, frame=None,
+             name: str = "") -> dict:
+    """``doc`` with one wall ``TYPE_WALL`` of the type ``tid`` (None: one
+    being made) — its layers as the type's window has them NOW — for the
+    Material tab to show and pick the TYPE's look on (25/11/2026, his
+    ask: a type's materials in its own window; painting a wall made for
+    it, then deleting it, took the look away)."""
+    tid = tid or NEW_TYPE
+    ls = [dict(la) for la in layers or ()]
+    ty = {"id": tid, "name": name, "layers": ls,
+          "t": round(sum(float(la.get("t") or 0) for la in ls), 4),
+          "frame": frame}
+    w = {"id": TYPE_WALL, "name": name, "kind": "line", "type": tid,
+         "a": [0.0, 0.0], "b": [1.0, 0.0], "t": ty["t"],
+         "layers": ls if len(ls) > 1 else None, "frame": frame,
+         "level": None}
+    m = dict(doc.get("materials") or {})
+    m["el"] = {k: v for k, v in (m.get("el") or {}).items()
+               if k != TYPE_WALL}
+    return dict(doc, walls=[w],
+                wall_types=[t for t in doc.get("wall_types") or ()
+                            if t.get("id") != tid] + [ty],
+                materials=m)
+
+
+def type_look(old: dict | None, picked: dict, ty: dict) -> dict:
+    """A type's look: ``old`` with what its window's Material tab picked
+    (``picked``: part → ref, None = «Default»), of the parts the type has
+    now (a layer taken away: its part goes)."""
+    ok = type_parts(ty)
+    out = {p: r for p, r in (old or {}).items() if p in ok}
+    for p, r in picked.items():
+        if p not in ok:
+            continue
+        if r:
+            out[p] = r
+        else:
+            out.pop(p, None)
+    return out
+
+
+def with_type_look(doc: dict, tid: str, look: dict,
+                   changed=()) -> dict:
+    """``doc`` with YOUR wall type ``tid`` wearing ``look``; the parts
+    ``changed`` are the type's now on every wall of it (their own for
+    those parts let go — as «All walls of type» does)."""
+    doc = dict(doc)
+    m = dict(doc.get("materials") or {})
+    wtype = {k: dict(v) for k, v in (m.get("wtype") or {}).items()}
+    wtype[tid] = dict(look)
+    els = {k: dict(v) for k, v in (m.get("el") or {}).items()}
+    for w in doc.get("walls") or ():
+        if w.get("type") == tid and w["id"] in els:
+            for p in changed:
+                els[w["id"]].pop(p, None)
+    m.update(el={k: v for k, v in els.items() if v}, wtype=wtype)
+    m.setdefault("type", {})
+    doc["materials"] = m
+    return doc
 
 
 def merge(doc: dict, change: dict) -> dict:
@@ -718,11 +792,23 @@ def part_of(kind: str, nz: float) -> str:
         return "floor" if nz > 0.97 else "wall"
     if kind == "fill":
         return "top" if nz > 0.97 else "wall"
+    if kind == "paving":                  # (its top follows the slope)
+        return "top" if nz > 0.3 else "side"
     if kind == "slab":
         return "top" if nz > 0.9 else "under"
     if kind in ("ramp", "stair"):
         return "top" if nz > 0.5 else "side"
     return "all"
+
+
+def _paving_dflt(doc: dict, el_id, textures: bool) -> dict:
+    """A paving's look with nothing chosen: its card's (paving.mats)."""
+    rec = next((p for p in doc.get("pavings") or ()
+                if p.get("id") == el_id), None)
+    if rec is None:
+        return {}
+    from . import paving
+    return paving.mats(rec, textures)
 
 
 def _is_ornament(color) -> bool:
@@ -920,9 +1006,18 @@ def paint(scene, group, kind: str, el_id: str | None, doc: dict) -> None:
         if kind == "roof" and "cover" not in made:   # nothing CHOSEN for it
             sheet = attrs(SHEET_DEFAULT)
         dflt = DEFAULTS.get(kind, {})
+        if kind == "paving":
+            dflt = _paving_dflt(doc, el_id, True)
         if ceiling:
             dflt = {"top": _PLASTER, "under": _PLASTER}
         for part, ref in dflt.items():
+            if part not in made:
+                a = attrs(ref)
+                if a is not None:
+                    made[part] = a
+    if kind == "paving" and not textures_allowed():
+        # the Lite: its card's colour, until one is chosen
+        for part, ref in _paving_dflt(doc, el_id, False).items():
             if part not in made:
                 a = attrs(ref)
                 if a is not None:
@@ -1369,9 +1464,14 @@ class MaterialTab:
 
     COLS = 6
 
-    def __init__(self, kind: str, el_id: str | None, doc: dict) -> None:
+    def __init__(self, kind: str, el_id: str | None, doc: dict,
+                 for_type: bool = False) -> None:
+        """``for_type``: the tab of YOUR wall type's window (``type_doc``
+        made ``doc``, ``el_id`` = TYPE_WALL): what is picked is the type's
+        look — no «for all» boxes."""
         QtCore, QtGui, W = _qt()
         self.kind, self.el_id = kind, el_id
+        self.for_type = for_type
         self.parts = slots(kind, el_id, doc)
         self.start = {p: resolve(doc, kind, el_id, p) for p, _l in self.parts}
         self.now = dict(self.start)
@@ -1490,6 +1590,12 @@ class MaterialTab:
                             "that had its own for this part, too)")
         row.addWidget(self.all)
         right.addLayout(row)
+        self.of_level = None
+        if for_type:                       # (the type's own: no reach)
+            self.all.hide()
+            root.addLayout(right, 1)
+            self._show()
+            return
         # a wall of YOUR type: the look is the type's (31/10) — said here
         tid = wall_type_of(doc, el_id) if kind == "wall" else None
         if tid:
@@ -1501,7 +1607,13 @@ class MaterialTab:
             # without the other levels' walls of the type following)
             self.of_type = W.QCheckBox(tr("All walls of type «{name}»",
                                           name=name))
-            self.of_type.setChecked(False)
+            # (25/11, his test: the ONLY wall of the type painted, then
+            # deleted — the look went with it, the walls drawn after came
+            # bare. Alone, there is no other wall to keep apart: the type
+            # takes it, and the next ones drawn wear it)
+            self.of_type.setChecked(sum(
+                1 for w in doc.get("walls") or ()
+                if w.get("type") == tid) <= 1)
             self.of_type.setToolTip(tr(
                 "Ticked: every wall of this type takes it, and the next ones "
                 "drawn with it. Unticked: only the selected walls"))

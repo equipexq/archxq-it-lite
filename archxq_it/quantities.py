@@ -30,6 +30,7 @@ levels») — a table to filter or pivot:
     Low walls, Grids           by kind: length, area (a grid in an
                                Opening: the opening's)
     Streets        asphalt and sidewalks: area; curbs: length
+    Paving         by card (concrete, gravel, a deck…): the area seen
     Stairs, Ramps  count
     Rooms          area
     Excavations    volume of earth (fills: brought in)
@@ -60,6 +61,8 @@ CATEGORIES = (N_("Walls"), N_("Wall layers"), N_("Wall framing"),
               N_("Footings"), N_("Roofs"), N_("Roof layers"),
               N_("Roof framing"), N_("Low walls"),
               N_("Grids"), N_("Stairs"), N_("Ramps"), N_("Streets"),
+              # pavings on the plot, by card (paving.py — 26/11/2026)
+              N_("Paving"),
               # pieces adopted as they are (shaped.py — F3c)
               N_("Adopted pieces"),
               N_("Rooms"), N_("Excavations"))
@@ -463,6 +466,20 @@ def take_off(doc: dict, elevations=model.elevations, volumes=None) -> list:
         elif typ in ("stair", "ramp"):
             cat = "Stairs" if typ == "stair" else "Ramps"
             s.add(cat, f"{type_label(typ, e)} {_m(e['w'])}", lid, 1)
+
+    # ---- pavings (on the plot; the ground level's) -----------------------------------
+    if doc.get("plot") and doc.get("pavings"):
+        try:
+            from . import paving as PV
+            seen = PV.seen_areas(doc)
+            lid = PV.ground_level(doc) or ""
+            for rec in doc["pavings"]:
+                a = seen.get(rec["id"], 0.0)
+                if a > 1e-6:
+                    s.add("Paving", tr(PV.card(rec.get("card"))["label"]),
+                          lid, 1, 0.0, a, 0.0)
+        except Exception:  # noqa: BLE001 — none listed, the rest stays
+            pass
 
     # ---- rooms ------------------------------------------------------------------------
     try:

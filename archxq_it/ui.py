@@ -940,6 +940,10 @@ class _PlotDoubleClick(QObject):
                 if dig is not None:                 # an excavation
                     QTimer.singleShot(0, lambda: o.edit_dig(dig))
                     return True
+                pv = o.paving_of(g) if g is not None else None
+                if pv is not None:                  # a paving
+                    QTimer.singleShot(0, lambda: o.edit_paving(pv))
+                    return True
         return False
 
 
@@ -1173,6 +1177,9 @@ class ArchXQ:
         # level's floor-to-floor, else ``h``
         self.wall_opts = {"shape": "chain", "align": "centre", "t": 0.15,
                           "height": "level", "h": 2.80,
+                          # where it starts, from its level's floor (Barry
+                          # #121, 25/11/2026; not kept between sessions)
+                          "base": 0.0,
                           # one of YOUR types for the next walls ("" none)
                           "wtype": "",
                           # a curtain wall (curtain.py): glass, mullions
@@ -1253,6 +1260,9 @@ class ArchXQ:
         self.street_opts = {"how": "plot", "w": 7.00, "walk": 2.00,
                             "curb": 0.15, "sides": "both", "r": 5.00,
                             "line": False, "align": "centre"}
+        # pavings («Surroundings» ▸ Paving, paving.py — Pro): the next one
+        from .paving import DEFAULT_OPTS as _PVO
+        self.paving_opts = dict(_PVO)
         # Tools ▸ Along a path ▸ Profile along (along.py — Pro): the next one
         from .profiles import DEFAULT_OPTS as _PF
         self.profile_opts = dict(_PF)
@@ -1754,6 +1764,15 @@ class ArchXQ:
                                if not d.get("uid") or d["uid"] in have]
             except Exception:  # noqa: BLE001 — keep them all
                 pass
+        if doc.get("pavings"):
+            # a paving whose group was deleted (the Delete key): gone too —
+            # one with no group (under another, off the plot) stays
+            try:
+                have = self.viewport.scene.groups_by_uid()
+                doc["pavings"] = [p for p in doc["pavings"]
+                                  if not p.get("uid") or p["uid"] in have]
+            except Exception:  # noqa: BLE001 — keep them all
+                pass
         if doc.get("unread"):
             self._say_unread(len(doc["unread"]))
         return doc
@@ -2171,7 +2190,7 @@ class ArchXQ:
         if getattr(self, "_pending_mat", None) is None:
             return                         # the element's commit took it
         doc = self._live(self.doc())
-        if kind in ("plot", "dig", "fill"):
+        if kind in ("plot", "dig", "fill", "paving"):
             if self.has_plot(doc):
                 self._commit_terrain(doc)
         else:
@@ -2985,7 +3004,7 @@ class ArchXQ:
                 QMessageBox.Cancel) != QMessageBox.Yes:
             return
         compat.back_to_select(self.viewport)
-        doc = dict(doc, plot=None, digs=[])
+        doc = dict(doc, plot=None, digs=[], pavings=[])
         doc["done"] = [k for k in doc["done"] if k not in AUTO_PHASES]
         compat.remove_terrain(self.viewport, self.app.key, doc,
                               compat.terrain_groups(self.viewport))
@@ -3216,6 +3235,13 @@ class ArchXQ:
                          "value": o["h"], "min": 0.10, "max": 30.0,
                          "step": 0.05, "tip": "The wall's own height, "
                          "from its level's floor"})
+        opts.append({"key": "base", "label": "Base", "kind": "len",
+                     "value": o["base"], "min": -10.0, "max": 10.0,
+                     "step": 0.05,
+                     "tip": "Where the wall starts, from its level's floor: "
+                            "0 = on the floor, 0.50 = raised 50 cm, less "
+                            "than 0 = under it. With walls selected, it "
+                            "moves theirs"})
         if o.get("cw"):
             # a curtain wall: ALL its details before drawing (his ask,
             # 2026-10-14 — «only after it is drawn» was a contradiction);
@@ -3285,11 +3311,16 @@ class ArchXQ:
         compat.flash(self.viewport, f"{len(sel)} curtain walls updated — "
                      "Ctrl+Z undoes it", 4000)
 
+    _base_typed = False          # the bar's «Base» was typed, nothing selected
+
     def _on_wall_option(self, key: str, value) -> None:
         if key == "cw_more":
             QTimer.singleShot(0, self.curtain_more)
             return
         self.wall_opts[key] = value
+        if key == "base":
+            # typed for the next ones — or a selected wall's, shown
+            self._base_typed = self._lib_picked()[0] != "wall"
         if key == "height":                  # the height field comes / goes
             QTimer.singleShot(0, self._refill_options)
         if key == "shape":
@@ -3531,24 +3562,28 @@ class ArchXQ:
         if path:
             # a row of footings (colrows, PLANO D): what, and how they stand
             # on the line — as the columns' row bar
+            opts.append({"key": "ftype", "label": "", "kind": "segments",
+                         "value": ft,
+                         "choices": [("pads", "Pads"), ("strip", "Strip"),
+                                     ("both", "Pads + strip")],
+                         "tip": "Pads on the points of the path, a strip "
+                                "along it, or both (the strip running "
+                                "between the pads)"})
+        if path or o["shape"] == "strip":
             al = o.get("align", "auto")
             if al not in ("inside", "centre", "outside"):
                 al = "centre"          # its own line (his test, 07/11)
-            opts += [{"key": "ftype", "label": "", "kind": "segments",
-                      "value": ft,
-                      "choices": [("pads", "Pads"), ("strip", "Strip"),
-                                  ("both", "Pads + strip")],
-                      "tip": "Pads on the points of the path, a strip along "
-                             "it, or both (the strip running between the "
-                             "pads)"},
-                     {"key": "align", "label": "", "kind": "segments",
-                      "value": al,
-                      "choices": [("inside", "Inside"), ("centre", "Centre"),
-                                  ("outside", "Outside")],
-                      "tip": "How the footings stand on the line you click: "
-                             "their faces flush with it on the inside (in "
-                             "an excavation: against its sides), centred on "
-                             "it, or flush on the outside"}]
+            opts.append({"key": "align", "label": "", "kind": "segments",
+                         "value": al,
+                         "choices": [("inside", "Inside"),
+                                     ("centre", "Centre"),
+                                     ("outside", "Outside")],
+                         "tip": "How the footings stand on the line you "
+                                "click: their faces flush with it on the "
+                                "inside (in an excavation: against its "
+                                "sides), centred on it, or flush on the "
+                                "outside"})
+        if path:
             if ft != "strip":
                 opts.append({"key": "by", "label": "", "kind": "segments",
                              "value": o.get("by", "spacing"),
@@ -3753,6 +3788,8 @@ class ArchXQ:
             QTimer.singleShot(0, self.import_dxf)
         elif key == "ref":
             QTimer.singleShot(0, self.import_reference)
+        elif key == "refgen":
+            QTimer.singleShot(0, self.open_reference_generator)
         elif key == "pdf":
             QTimer.singleShot(0, self.export_pdf)
         elif key == "dxf":
@@ -3780,6 +3817,17 @@ class ArchXQ:
                             else []) + [(n, n) for n in u["layers"]],
                          "tip": "The drawing's layer the walls are made "
                                 "from (its walls' lines)"})
+            units = importdxf.units_of(u)
+            if units:
+                opts.append({"key": "unit", "label": "Unit",
+                             "kind": "segments",
+                             "value": importdxf.unit_key(u["scale"]),
+                             "choices": [(k, k) for k in units],
+                             "tip": "The unit the drawing was made in, read "
+                                    "from its file (or by its size, when "
+                                    "the file doesn't say). Another one "
+                                    "here resizes the drawing; walls "
+                                    "already made from it stay"})
         opts += [{"key": "tmin", "label": "Min", "kind": "len",
                   "value": self.dxf_opts["tmin"], "min": 0.03, "max": 1.0,
                   "step": 0.01, "tip": "The thinnest wall to find"},
@@ -3804,8 +3852,33 @@ class ArchXQ:
                 doc["underlays"][lv["id"]] = dict(raw, layer=value)
                 self.save(doc)
                 self.viewport.update()
+        elif key == "unit":
+            self._dxf_unit(value)
         else:
             self.dxf_opts[key] = value
+
+    def _dxf_unit(self, unit: str) -> None:
+        """The level's drawing, read in another unit (its file said the
+        wrong one — idea 30)."""
+        from . import importdxf as X
+        doc = self.doc()
+        lv, u = self._underlay(doc)
+        scale = dict(X.UNIT_CHOICES + X.OTHER_UNITS).get(unit)
+        if not u or not scale or unit not in X.units_of(u) \
+                or unit == X.unit_key(u["scale"]):
+            return
+        new = X.rescaled(doc["underlays"][lv["id"]], scale)
+        doc["underlays"] = dict(doc["underlays"], **{lv["id"]: new})
+        self.save(doc)
+        compat.fit_plan(self.viewport, [(q[0], q[1]) for q in new["segs"]]
+                        + [(q[2], q[3]) for q in new["segs"]])
+        self.viewport.update()
+        compat.flash(self.viewport, tr(
+            "«{n}» read in {u}: {wh}", n=u["name"], u=unit,
+            wh=compat.fmt_wh(*X.extent(new))) + (
+            " · " + tr("an odd size for a plan — is the unit right?")
+            if X.odd_size(new) else ""), 8000)
+        QTimer.singleShot(0, self._refill_options)
 
     @_project_first
     def import_cad(self) -> None:
@@ -3860,22 +3933,29 @@ class ArchXQ:
                                       "segs": data["segs"], "layer": layer,
                                       "blocks": data.get("blocks") or [],
                                       "texts": data.get("texts") or [],
-                                      "loops": data.get("loops") or []}
+                                      "loops": data.get("loops") or [],
+                                      "scale": data["scale"],
+                                      "offset": data["offset"]}
         self.save(doc)
         self.pick("walls", "wall_import")
         self.enter_plan(quiet=True)
         compat.fit_plan(self.viewport, [(s[0], s[1]) for s in data["segs"]]
                         + [(s[2], s[3]) for s in data["segs"]])
         # a file that doesn't say its unit: read by its size — SAID, so a
-        # plan read 10× small is not a mystery (audit 20/11/2026, #5)
+        # plan read 10× small is not a mystery (audit 20/11/2026, #5); one
+        # that says the wrong one: its size, and where to change it
         unit = data.get("guessed")
+        odd = importdxf.odd_size(data)
+        size = compat.fmt_wh(*importdxf.extent(data))
         compat.flash(self.viewport, f"«{os.path.basename(path)}» on "
                      f"«{lv['name']}»: {len(data['segs'])} lines, "
                      f"{len(data['layers'])} layers — «Make walls» raises "
-                     "them" + ("" if not unit else " · " + tr(
+                     "them" + " · " + size + (" · " + tr(
                          "read in {u}: the file doesn't say its unit (wrong? "
-                         "set INSUNITS in your CAD and import it again)",
-                         u=tr(unit))), 12000 if unit else 8000)
+                         "pick it under «Unit»)", u=tr(unit)) if unit else
+                         " · " + tr("an odd size for a plan — pick its "
+                                    "«Unit» in the bar") if odd else ""),
+                     12000 if unit or odd else 8000)
         return True
 
     @_project_first
@@ -3904,9 +3984,13 @@ class ArchXQ:
                                   self.dxf_opts["tmax"],
                                   by_layer=u["layer"] == X.ALL_WALLS)
         if not walls:
-            compat.flash(self.viewport, "No walls found — no pairs of "
-                         "parallel lines between Min and Max (try another "
-                         "layer)", 7000)
+            odd = bool(X.units_of(u)) and X.odd_size(u)
+            compat.flash(self.viewport, tr(
+                "No walls found — no pairs of parallel lines between Min and "
+                "Max (try another layer)") + (" · " + tr(
+                    "the drawing is {wh}: is its «Unit» right?",
+                    wh=compat.fmt_wh(*X.extent(u))) if odd else ""),
+                10000 if odd else 7000)
             return
         recs = [{"kind": "line", "a": [round(a[0], 4), round(a[1], 4)],
                  "b": [round(b[0], 4), round(b[1], 4)],
@@ -4046,9 +4130,10 @@ class ArchXQ:
         # read-back): nothing of the model on the camera's side of the
         # picture. The host's rays miss a large floor or wall (its lazy
         # pick) — a wall standing on the picture took no part in it.
-        # (Under it, by a few cm, the read-back cannot tell a floor from
-        # the picture itself, pushed back by its polygon offset: the
-        # picture, drawn over it, is what is seen.)
+        # (Under it, by a few cm, a floor or the terrain: seen from above,
+        # the picture is drawn over it and is what is seen; seen low, the
+        # host pushes the picture back further and the face is drawn over
+        # it — R.face_seen tells which.)
         try:
             seen = vp._depth_world_at(x, y)
         except Exception:  # noqa: BLE001 — cannot say: the host's click
@@ -4070,6 +4155,9 @@ class ArchXQ:
                         + nz * (h.z() - a.z())) / nn
         if above > 0.02:
             return None                   # a wall, a column in front of it
+        if R.face_seen(t, math.dist((ox, oy, oz), (h.x(), h.y(), h.z())),
+                       compat.ray_distance(vp, (ox, oy, oz), (dx, dy, dz))):
+            return None                   # the terrain, a floor over it
         return im
 
     def ref_level_id(self, im, doc: dict | None = None) -> str | None:
@@ -4115,6 +4203,14 @@ class ArchXQ:
         from . import refs
         cache = self.__dict__.setdefault("_ref_lines_cache", {})
         return refs.drawing(self.viewport, doc or self.doc(), level_id, cache)
+
+    def _drawing_shown(self, lv: dict, doc: dict):
+        """The level's drawing as SEEN: a PDF's lines go with their picture
+        — its «Show» off or the level's eye off, both gone (his screen,
+        26/11/2026: the picture hidden, its blue lines stayed over the plan
+        and still pulled the Wall). A DXF's: as always."""
+        from . import refs
+        return refs.seen(self.viewport, doc, lv, self._drawing(lv["id"], doc))
 
     def _ref_pdf(self, lv: dict):
         """(picture, its page's entry) of the level's PDF reference — the
@@ -4420,6 +4516,10 @@ class ArchXQ:
             if n_lines:
                 what += tr(" · {k} lines: trace the walls over them, or "
                            "Walls from DXF ▸ Make", k=n_lines)
+        elif pdf_ok:
+            # (he looked for the pull over a PNG, 25/11/2026)
+            what += tr(" · an image has no lines to follow — the plan's PDF "
+                       "brings them")
         compat.flash(vp, what + " — Ctrl+Z undoes it", 10000)
         self._refill_options()
         if measure:
@@ -4521,7 +4621,6 @@ class ArchXQ:
     def _draw_underlay(self, viewport, painter) -> None:
         """The level's imported drawing, thin, over the view (its walls'
         layer darker)."""
-        from PySide6.QtCore import QPointF
         from PySide6.QtGui import QColor, QPen
         try:
             doc = self.doc()
@@ -4529,7 +4628,7 @@ class ArchXQ:
             if not 0 <= self.floor < len(levels):
                 return
             lv = levels[self.floor]
-            u = self._drawing(lv["id"], doc)
+            u = self._drawing_shown(lv, doc)
             if not u or not u.get("segs"):
                 return
             z = model.elevations(levels, doc["project"]["ground_level"]
@@ -4537,18 +4636,66 @@ class ArchXQ:
                 self.floor] + 0.01
             from . import importdxf
             at = importdxf.layer_ids(u)
+            from .underlaydraw import lines_of
+            lines = lines_of(viewport, u["segs"], at, z)
             painter.save()
             painter.setRenderHint(painter.RenderHint.Antialiasing)
             dim = QPen(QColor(120, 150, 190, 150), 1.0)
             main = QPen(QColor(40, 90, 160, 230), 1.4)
-            for s in u["segs"]:
-                pa = compat.to_pixel(viewport, s[0], s[1], z)
-                pb = compat.to_pixel(viewport, s[2], s[3], z)
-                if not pa or not pb:
-                    continue
-                painter.setPen(main if at is None or s[4] in at else dim)
-                painter.drawLine(QPointF(*pa), QPointF(*pb))
+            for pen, ls in ((dim, lines[0]), (main, lines[1])):
+                if ls:
+                    painter.setPen(pen)
+                    painter.drawLines(ls)
             painter.restore()
+        except Exception:  # noqa: BLE001 — never break the host's paint
+            paintlog.failed()
+
+    def _draw_traced_walls(self, viewport, painter) -> None:
+        """Over the level's reference, the walls already drawn filled blue
+        (tracefill — his screen, 26/11/2026: drawn or not, they looked the
+        same over the PDF)."""
+        from . import refs
+        from . import tracefill as TF
+        try:
+            style = getattr(viewport, "style_override", None)
+            # see-through: the plan's X-ray, IngeTrazo's Wireframe, or its
+            # «X-ray» — a switch of its own over any face mode (Textures ·
+            # X-ray), kept in the plan's copy of the style
+            see = self.xray or getattr(style, "face_mode", "") \
+                in self.HOST_SEE_THROUGH or bool(getattr(style, "xray", False))
+            doc = self._live(self.doc())     # a wall deleted: not filled
+            levels = doc["levels"]
+            if not 0 <= self.floor < len(levels):
+                return
+            lv = levels[self.floor]
+            eye = compat.layer_visible(viewport,
+                                       compat.level_layer(lv["name"]))
+            pics = bool(refs.images(viewport, refs.layer_of(lv))) \
+                and lv["id"] not in (doc.get("ref_off") or ())
+            u = self._drawing_shown(lv, doc)
+            if not TF.wanted(self.plan_on, self.terrain_current, eye,
+                             pics, bool(u and u.get("segs"))):
+                return
+            walls = [w for w in doc["walls"] if w["level"] == lv["id"]]
+            # only those SEEN (the «Show» chips, the level's own parts, a
+            # wall hidden with the host's tools)
+            seen = sorted(str(compat._rec(g).get("id"))
+                          for g in viewport.scene.groups
+                          if compat.kind_of(g) == "wall"
+                          and compat.shown(viewport, g))
+            key = (lv["id"], repr(walls), tuple(seen))
+            hit = getattr(self, "_traced_cache", None)
+            if hit is None or hit[0] != key:
+                hit = (key, TF.loops(walls, seen))
+                self._traced_cache = hit
+            if not hit[1]:
+                return
+            z = model.elevations(levels, doc["project"]["ground_level"]
+                                 if model.has_project(doc) else 0.0)[
+                self.floor] + 0.01
+            TF.paint(painter, hit[1], z,
+                     lambda x, y, zz: compat.to_pixel(viewport, x, y, zz),
+                     see_through=bool(see))
         except Exception:  # noqa: BLE001 — never break the host's paint
             paintlog.failed()
 
@@ -5213,6 +5360,23 @@ class ArchXQ:
         compat.flash(self.viewport, f"{len(res)} DXF files written to "
                      f"{folder}", 8000)
 
+    def open_reference_generator(self, level_id: str | None = None) -> None:
+        """The Reference Generator (IMG · PDF) — PLANO_PLANTA_LIMPA.md: a
+        clean plan of the levels as a PDF or a PNG (the Pro's, D3)."""
+        if self._pro_only("export"):
+            return
+        if not self.doc().get("levels"):
+            compat.flash(self.viewport, tr("No levels yet — make the project "
+                                           "first"), 5000)
+            return
+        from . import refgenui
+        try:
+            refgenui.open_window(self, level_id)
+        except Exception:  # noqa: BLE001 — said, never in the host's way
+            compat.log_error("reference generator")
+            compat.flash(self.viewport, tr("The Reference Generator could "
+                                           "not open — see the log"), 6000)
+
     def export_pdf(self) -> None:
         if self._pro_only("export"):
             return
@@ -5377,6 +5541,7 @@ class ArchXQ:
                 "guard": self.guard_opts,
                 "glazing": self.glazing_opts,
                 "street": self.street_opts,
+                "paving": self.paving_opts,
                 "profile": self.profile_opts,
                 "copy": self.copy_opts}.get(key)
 
@@ -5400,6 +5565,7 @@ class ArchXQ:
             # left on a block last time: the slab's own sizes are not
             # known — its defaults (20/11/2026)
             self.slab_opts.update(block=False, t=0.15, base=0.0)
+        self.wall_opts["base"] = 0.0         # (a raise typed last time)
         self._opts_kept = self._opts_now()
 
     def _opts_now(self) -> dict:
@@ -5516,7 +5682,8 @@ class ArchXQ:
     def _lib_record(self, rid: str) -> dict | None:
         doc = self.doc()
         return next((r for r in doc["walls"] + doc["structure"]
-                     + doc["openings"] if r["id"] == rid), None)
+                     + doc["openings"] + (doc.get("pavings") or [])
+                     if r["id"] == rid), None)
 
     def _phase_won(self, key, ids, te) -> bool:
         """The selection ``ids`` (of kind ``key``) gives the strip up: it was
@@ -5575,6 +5742,8 @@ class ArchXQ:
                     # one with no trim / sill: shown as none (not the next
                     # one's)
                     opts.update(trim="none", sill_k="none")
+                if key in ("door", "window") and "sill_side" not in rec:
+                    opts["sill_side"] = "out"    # (out: not kept)
                 if key in ("door", "window"):
                     # nor a handle, a colour, louvres it lacks (openfinish:
                     # an old one is shown as it IS, not as the next one)
@@ -5615,6 +5784,15 @@ class ArchXQ:
                 if key == "street":              # as it was made
                     opts["how"] = "plot" if rec.get("edges") else "axis"
                     opts["align"] = rec.get("align") or "centre"
+                if key == "paving":              # its card, its sizes
+                    from .paving import how_of as _pv_how
+                    opts = dict(self.paving_opts, card=rec.get("card"),
+                                h=float(rec.get("h", 0.0)),
+                                how=_pv_how(rec))
+                    if rec.get("how") == "path":
+                        opts["w"] = float(rec.get("w", opts["w"]))
+                    if rec.get("how") == "around":
+                        opts["wa"] = float(rec.get("w", opts["wa"]))
                 if key == "glazing" and rec.get("place") != "free":
                     # its Opening's sizes, on its own bars
                     o, _w = self._glazing_void_of(self.doc(), rec)
@@ -6523,6 +6701,19 @@ class ArchXQ:
         if len(sel) != 1 or sel[0].hidden or compat.locked(vp, sel[0]):
             return None                  # (locked: no arrows to pull)
         k, rid = compat.kind_of(sel[0]), compat._rec(sel[0]).get("id")
+        if k == "paving":                      # a paving (pavingui.py)
+            if not rid or edition.lite():
+                return None
+            doc = self._grip_read()
+            pv = next((r for r in doc.get("pavings") or []
+                       if r["id"] == rid), None)
+            if pv is None or not self.has_plot(doc):
+                return None
+            from . import pavingui as PU
+            from . import terrain as _T
+            plot, h = doc["plot"], float(pv.get("h", 0.0))
+            return k, rid, PU.grips(
+                pv, lambda x, y: PLOT_Z + _T.ground_at(plot, (x, y)) + h)
         if k not in ("wall", "opening", "column", "beam", "slab", "stair",
                      "ramp", "roof", "guard", "glazing", "street",
                      "footing") \
@@ -6650,6 +6841,18 @@ class ArchXQ:
             if ln is None:
                 return doc, "Gone"
             return SC.changed(doc, ln, grip.key, v)
+        if kind == "paving":
+            from . import paving as PV
+            pv = next((r for r in doc.get("pavings") or []
+                       if r["id"] == rid), None)
+            if pv is None:
+                return doc, "Gone"
+            new, why = PV.moved(pv, grip.key, v)
+            why = why or PV.why_not(new, doc)
+            if why:
+                return doc, why
+            return dict(doc, pavings=[new if r["id"] == rid else r
+                                      for r in doc["pavings"]]), None
         if kind == "glazing":
             e = next((x for x in doc["structure"] if x["id"] == rid), None)
             if e is not None and e.get("place") != "free":
@@ -6777,6 +6980,15 @@ class ArchXQ:
             self._sec_live = new
             self.viewport.update()
             return
+        if new.get("pavings") != old.get("pavings") and \
+                new.get("walls") == old.get("walls") and \
+                new.get("structure") == old.get("structure"):
+            # a paving's corner dragged: the terrain shown as it will be
+            self._live_back()
+            compat.terrain_live(self.viewport, new, PLOT_Z, PLOT_COLOR,
+                                self._live_meshes)
+            compat.touch_scene(self.viewport)
+            return
         self._live_back()                  # from as built, every step
         ow = {w["id"]: w for w in old["walls"]}
         oo = {o["id"]: o for o in old.get("openings") or []}
@@ -6827,6 +7039,13 @@ class ArchXQ:
         if kind == "section":         # the line and its sheet, one Ctrl+Z
             self._sec_live = None
             self._section_store(doc, rid, note)
+            return
+        if kind == "paving":          # the terrain made again, one Ctrl+Z
+            self._live_back()
+            self._commit_terrain(doc)
+            compat.select_ids(self.viewport, {rid})
+            compat.flash(self.viewport, f"{note} — Ctrl+Z undoes it", 3000)
+            QTimer.singleShot(0, self._library_show)
             return
         keep = kind == "opening" and rid == self._void_picked
         held = self._void_picked if kind == "slab" and str(
@@ -7162,9 +7381,17 @@ class ArchXQ:
                         if src is not None and y["id"] == src.get(rk)), None)
             ls = [dict(la) for la in (sty or src or {}).get("layers") or []] \
                 or [{"id": "core", "name": "", "t": t, "role": "core"}]
+            # (a wall type: what its layers are made of, in its window —
+            # from the wall selected, what it wears: its type's, its own)
+            mm = doc.get("materials") or {}
+            look0 = dict(((mm.get("wtype") or {}).get(
+                (sty or {}).get("id")) or {}),
+                **((mm.get("el") or {}).get((src or {}).get("id")) or {})) \
+                if key == "wall" and src is not None else {}
             dlg = TypeDialog(key, None, ls, from_sel=src is not None,
                              frame=(sty or src or {}).get("frame"),
-                             parent=self.window)
+                             parent=self.window,
+                             doc=doc if key == "wall" else None, look=look0)
             if not dlg.exec():
                 return None
             got = dlg.result()
@@ -7177,6 +7404,11 @@ class ArchXQ:
                 doc[K["els"]] = [dict(e, **{rk: tid})
                                  if e["id"] == src["id"] else e
                                  for e in doc[K["els"]]]
+            if key == "wall":
+                from . import materials as M
+                look, changed = dlg.picked_look()
+                if look or changed:
+                    doc = M.with_type_look(doc, tid, look, changed)
             self._commit_all(doc)
             if ids:
                 compat.select_ids(self.viewport, set(ids))
@@ -7254,7 +7486,11 @@ class ArchXQ:
             # the type's window: its name and layers — every element of it
             from .typedlg import TypeDialog
             n = sum(1 for e in doc[K["els"]] if e.get(rk) == tid)
-            dlg = TypeDialog(key, ty, None, n=n, parent=self.window)
+            from . import materials as M
+            look0 = ((doc.get("materials") or {}).get("wtype")
+                     or {}).get(tid) or {}
+            dlg = TypeDialog(key, ty, None, n=n, parent=self.window,
+                             doc=doc if key == "wall" else None, look=look0)
             self._layer_eyes(dlg, tid)
             if not dlg.exec():
                 return
@@ -7262,9 +7498,14 @@ class ArchXQ:
             doc["hidden_layers"] = dict(self.doc().get("hidden_layers")
                                         or {})
             got = dlg.result()
+            look, changed = dlg.picked_look() if key == "wall" \
+                else (look0, [])
             if (got["name"], got["layers"], got.get("frame")) == (
-                    ty["name"], ty["layers"], ty.get("frame")):
+                    ty["name"], ty["layers"], ty.get("frame")) \
+                    and look == look0 and not changed:
                 return
+            if key == "wall" and (look != look0 or changed):
+                doc = M.with_type_look(doc, tid, look, changed)
             ty.update(got)
             if opts.get(K["opt"]) == tid:
                 opts["t"] = got["t"]
@@ -7276,6 +7517,11 @@ class ArchXQ:
                        layers=[dict(la) for la in ty["layers"]])
             types.append(new)
             opts[K["opt"]] = new["id"]
+            look = ((doc.get("materials") or {}).get("wtype")
+                    or {}).get(tid)
+            if key == "wall" and look:   # (and what it is made of)
+                from . import materials as M
+                doc = M.with_type_look(doc, new["id"], look)
             msg = tr(K["next"], t=new["name"])
         elif act == "delete" and ty is not None:
             n = sum(1 for e in doc[K["els"]] if e.get(rk) == tid)
@@ -7307,10 +7553,14 @@ class ArchXQ:
                 return
             walls_t = doc.get("wall_types") or []
             slabs_t = doc.get("slab_types") or []
+            # (and what the wall types are made of — 25/11/2026)
+            wl = (doc.get("materials") or {}).get("wtype") or {}
+            looks = {t["id"]: wl[t["id"]] for t in walls_t
+                     if wl.get(t["id"])}
             try:
                 with open(path, "w", encoding="utf-8") as f:
                     json.dump({"archxq_wall_types": 1, "types": walls_t,
-                               "slab_types": slabs_t}, f,
+                               "slab_types": slabs_t, "looks": looks}, f,
                               ensure_ascii=False, indent=1)
             except OSError as e:
                 compat.flash(self.viewport, tr("Not exported — {e}", e=e),
@@ -7335,8 +7585,23 @@ class ArchXQ:
                 compat.flash(self.viewport, tr("Not imported — {e}", e=e),
                              6000)
                 return
+            had = {t["name"] for t in doc.get("wall_types") or []}
             doc["wall_types"], nw = model.merge_wall_types(
                 [dict(t) for t in doc.get("wall_types") or []], got_w)
+            # the new ones' looks (their ids may be new: by name)
+            from . import materials as M
+            raw_looks = raw.get("looks") if isinstance(
+                raw.get("looks"), dict) else {}
+            by_name = {t["name"]: raw_looks.get(t["id"]) for t in got_w}
+            for t in doc["wall_types"]:
+                lk = by_name.get(t["name"]) if t["name"] not in had \
+                    else None
+                if isinstance(lk, dict):
+                    lk = {p: r for p, r in ((p, M.valid_ref(r))
+                                            for p, r in lk.items())
+                          if r and p in M.type_parts(t)}
+                    if lk:
+                        doc = M.with_type_look(doc, t["id"], lk)
             doc["slab_types"], ns = model.merge_wall_types(
                 [dict(t) for t in doc.get("slab_types") or []], got_s)
             if not nw + ns:
@@ -7362,9 +7627,19 @@ class ArchXQ:
             return
         if key == "block":               # its own shelf, a slab's record
             key = "slab"
+        if key in ("street", "paving") and "_go" in changes:
+            # «Surroundings»: Street ↔ Paving — that tool, at once
+            go = self.start_paving if changes["_go"] == "paving" \
+                else self.start_street
+            QTimer.singleShot(0, go)
+            QTimer.singleShot(0, self._library_show)
+            return
         # (the strip shows this change already: not rebuilt for it)
         import time as _t
         self._lib_from_strip = _t.monotonic()
+        if key == "paving":
+            self._paving_pick(changes)
+            return
         from . import structure as S
         opts = self._lib_opts(key)
         if opts is None:
@@ -7707,7 +7982,7 @@ class ArchXQ:
                "void": ("w", "h", "sill"),
                # its height too (audit 20/11/2026, #8: «Custom 1,10» with
                # walls selected left them as they were, without a word)
-               "wall": ("t", "height", "h"),
+               "wall": ("t", "height", "h", "base"),
                "column": ("w", "d", "angle", "height", "h", "base"),
                # pads / strips: their sizes (a row's: settle takes them
                # into the row). The roof's «Type» and the slab's «Corner
@@ -7745,7 +8020,7 @@ class ArchXQ:
             keys |= {"top_h", "bars_x", "bars_z", "louvred", "garage",
                      *(f"lw{i}" for i in range(1, 7))}
             for k, v in (("top_h", 0.0), ("bars_x", 0), ("bars_z", 0),
-                         ("louvred", False),
+                         ("louvred", False), ("sill_side", "out"),
                          *((f"lw{i}", 0.0) for i in range(1, 7))):
                 # (none on the record: none on the card, not the last one's)
                 if k not in rec and k in opts and opts[k] != v:
@@ -7912,6 +8187,11 @@ class ArchXQ:
             o = self.wall_opts
             rk = "height"
             rv = "level" if o["height"] == "level" else float(o["h"])
+        if element == "wall" and key == "base":
+            rv = round(float(rv), 4)
+            if any(w["id"] in ids and self._base_over(rv, w)
+                   for w in self.doc()["walls"]):
+                return
         # a footing: the bar's field is a PAD's or a STRIP's (#8) — «Pad»
         # the pads' side, «Strip» the strips' width, «Depth» both (pads +
         # strip drawn together: the strip's, «Pad depth» the pads')
@@ -7945,7 +8225,8 @@ class ArchXQ:
                         and r.get("kind") != foot[0]:
                     new.append(r)            # (a strip, for «Pad»…)
                     continue
-                if r["id"] in ids and r.get(rk) != rv:
+                if r["id"] in ids and (r.get(rk) != rv if rk != "base"
+                                       else float(r.get(rk) or 0.0) != rv):
                     if rk in ("w", "d") and S.is_poly(r) \
                             and not (foot is not None and rk == "d"):
                         # its own outline (C1): stretched to that size
@@ -8168,6 +8449,22 @@ class ArchXQ:
             return box["val"]
         return read
 
+    def _level_reader(self, lid: str):
+        """A wall tool's view of the level's walls (``_wall_cache``): read
+        again when the document changes under the tool. Ctrl+Z left the
+        undone walls in it — the ones drawn next were trimmed and joined, in
+        the preview, on walls no longer there (his test, 24/11/2026)."""
+        read = self._reader(lambda d: [w for w in d["walls"]
+                                       if w["level"] == lid])
+        last = {"got": None}
+
+        def walls() -> list:
+            got = read()
+            if got is not last["got"]:
+                last["got"] = self._wall_cache = got
+            return self._wall_cache      # (a commit leaves its own there)
+        return walls
+
     @staticmethod
     def _column_rise(doc: dict, lid: str) -> float:
         """How tall a new column stands on level ``lid`` (to the slab
@@ -8195,7 +8492,6 @@ class ArchXQ:
         if element == "column" and o["shape"] == "draw":
             tool = T.ColumnDrawTool(self._column_drawn, self._wall_cancelled,
                                     z0)
-            tool.face_x, tool.face_y = self._face_lines(doc, lv["id"])
             tool.rise = self._column_rise(doc, lv["id"])
         elif element == "column":
             if o["shape"] not in ("single", "row", "grid"):
@@ -8209,36 +8505,12 @@ class ArchXQ:
             if o["shape"] == "row":          # a path, kept as a group
                 tool.on_path = self._row_path
             from . import structure as S
-            walls = [w for w in doc["walls"] if w["level"] == lv["id"]]
-            # its faces pulled flush with the walls', the plot's, the
-            # excavations' and the other columns' (his ask, 2026-10-03)
-            tool.face_x, tool.face_y = self._face_lines(doc, lv["id"])
+            walls = self._walls_reader(lid)
             # the preview shows them fitted, as they will be built
             # (a shaped one is as drawn, always)
-            tool.adjust = lambda c: (S.fit_column(c, walls)
+            tool.adjust = lambda c: (S.fit_column(c, walls())
                                      if self.col_opts["fit"] == "fit"
                                      and not S.is_poly(c) else c)
-            # pulled onto the walls' corners and T's (on their centre
-            # lines), and squared up with them
-            try:
-                tool.magnets = [tuple(p) for p in S.wall_corners(walls)]
-            except Exception:  # noqa: BLE001 — no magnets: a plain tool
-                tool.magnets = []
-            # …and onto the columns of the levels below and above (their
-            # centres), a row's onto the rows' points: one column right over
-            # another (his ask, 08/11/2026 — it was set by eye)
-            try:
-                tool.magnets += self._stack_magnets(doc, lid,
-                                                    o["shape"] == "row")
-            except Exception:  # noqa: BLE001
-                compat.log_error("column magnets")
-            # …and onto the footings' axes: a pad's centre, a strip's line, a
-            # footing row's corners (his test, 07/11/2026: a column row in
-            # the basement did not stand on the footing row)
-            mags, tool.axes = self._footing_snaps(doc, lid, z0, column=True)
-            tool.magnets = list(tool.magnets) + mags
-            # a row clicked along an excavation's side stands inside it
-            tool.pits = self._pits(doc)
             tool.rise = self._column_rise(doc, lid)
         elif element == "beam":
             lid = lv["id"]
@@ -8249,12 +8521,6 @@ class ArchXQ:
                                            "insert", "centre")},
                               self._reader(lambda d: T.beams_as_walls(
                                   self._level_struct(d, lid, "beam"))))
-            tool.magnets = self._columns_reaching(doc, lv["id"])
-            # …and the footings' axes: a pad's centre, a strip's ends and
-            # line, a footing row's points (his test, 07/11/2026: a beam
-            # on a footing row — a wall's base — had nothing to hold it)
-            mags, tool.axes = self._footing_snaps(doc, lid, z0)
-            tool.magnets = list(tool.magnets) + mags
             # in 3D, pointed at its underside — the columns' tops (D10)
             from . import structure as S
             li = S.levels_info(doc, model.elevations)[lid]
@@ -8264,28 +8530,21 @@ class ArchXQ:
         elif element == "footing":
             from . import structure as S
             lid = lv["id"]
-            walls = [w for w in doc["walls"] if w["level"] == lid]
             cols = self._reader(lambda d: self._level_struct(d, lid,
                                                              "column"))
-            try:
-                corners = [tuple(p) for p in S.wall_corners(walls)]
-            except Exception:  # noqa: BLE001 — no magnets: a plain tool
-                corners = []
-            centres = [tuple(S.column_centre(c))
-                       for c in self._level_struct(doc, lid, "column")]
             if o["shape"] == "pad":
                 tool = T.PadTool(self._pads_drawn, self._wall_cancelled, z0,
                                  lambda: self.foot_opts, cols)
-                tool.face_x, tool.face_y = self._face_lines(doc, lid)
-                tool.magnets = centres + corners
             elif o["shape"] == "strip":
                 tool = T.StripTool(
                     self._strips_drawn, self._wall_cancelled, z0,
-                    lambda: {"t": self.foot_opts["sw"], "align": "centre"},
+                    lambda: {"t": self.foot_opts["sw"], "align": "centre",
+                             "pit": self.foot_opts.get("align", "centre")},
                     self._reader(lambda d: T.beams_as_walls(
                         [e for e in self._level_struct(d, lid, "footing")
                          if e.get("kind") == "strip"])))
-                tool.magnets = centres + corners
+                # along an excavation's side it stands as the bar says
+                # (Inside / Centre / Outside — support #120, 25/11/2026)
             elif o["shape"] == "path":
                 # a row of footings, with no columns (PLANO D, 07/11/2026):
                 # the columns' row tool, its squares the pads
@@ -8298,15 +8557,11 @@ class ArchXQ:
                     cols)
                 tool.on_path = self._row_path
                 tool.foots = lambda: dict(self.foot_opts)
-                tool.face_x, tool.face_y = self._face_lines(doc, lid)
-                tool.magnets = centres + corners
-                try:
-                    tool.magnets += self._stack_magnets(doc, lid, True)
-                except Exception:  # noqa: BLE001
-                    compat.log_error("footing magnets")
-                tool.pits = self._pits(doc)
             else:
                 return
+            # in 3D the cursor is read on the excavation's floor it sees
+            tool.pit_floors = self._reader(
+                lambda d: self._pit_floors(d, lid, z0))
         elif element == "slab":
             if o["shape"] == "hole":             # an opening through one
                 # any shape (a customer's ask, 2026-10-13): the bar's «Drawn»
@@ -8338,17 +8593,22 @@ class ArchXQ:
         else:
             return
         tool.level_id = lv["id"]
+        if element in ("column", "beam", "footing"):
+            # what pulls it, read again when the document changes under it
+            tool.live = self._struct_live(element, o["shape"], lv["id"], z0)
+            tool._relive()
+            if element == "column" and o["shape"] == "draw":
+                tool.existing = self._walls_reader(lv["id"])
+            elif element == "beam" or o["shape"] == "strip":
+                tool.level_walls = self._walls_reader(lv["id"])
+                tool.openings = self._openings_reader(lv["id"])
         if element == "slab":
             # its corners pulled onto the walls' centre lines (his ask,
             # 20/11 — structtools.slab_tool, walltools.AxisPull)
-            mine = self._live_walls(self.doc(), lv["id"])
-            tool.existing = lambda: mine
+            tool.existing = self._walls_reader(lv["id"])
             # over a door / window, the wall's faces' corners — not the
             # window's trim (his corner window, 23/11/2026: openingpull)
-            ids = {w["id"] for w in mine}
-            ops = [x for x in self.doc().get("openings") or []
-                   if x.get("wall") in ids]
-            tool.openings = lambda: ops
+            tool.openings = self._openings_reader(lv["id"])
         self.method = o["shape"]
         self._activate(tool)
         QTimer.singleShot(0, self._refill_options)       # the shape lit
@@ -8362,6 +8622,86 @@ class ArchXQ:
             return
         compat.flash(self.viewport, f"{element.capitalize()}s on "
                      f"«{lv['name']}»", 3000)
+
+    def _walls_reader(self, lid: str):
+        """() → the level's walls, as they are now."""
+        return self._reader(lambda d: [w for w in d["walls"]
+                                       if w["level"] == lid])
+
+    def _openings_reader(self, lid: str):
+        """() → the level's doors and windows, as they are now."""
+        def ops_of(d):
+            ids = {w["id"] for w in d["walls"] if w["level"] == lid}
+            return [x for x in d.get("openings") or []
+                    if x.get("wall") in ids]
+        return self._reader(ops_of)
+
+    def _struct_live(self, element: str, shape: str, lid: str, z0: float):
+        """() → what pulls a column's / a beam's / a footing's tool on the
+        level {attribute: value} (``_struct_pulls``) — the same one until
+        the walls, the structure or the ground change (a Ctrl+Z under the
+        tool left the undone walls' corners pulling — 25/11/2026)."""
+        box = {"key": None, "got": None}
+
+        def make(d):
+            key = repr([d.get(k) for k in ("walls", "structure", "digs",
+                                           "plot", "colrows", "levels")])
+            if key != box["key"]:
+                box.update(key=key, got=self._struct_pulls(
+                    d, element, shape, lid, z0))
+            return box["got"]
+        return self._reader(make)
+
+    def _struct_pulls(self, doc: dict, element: str, shape: str, lid: str,
+                      z0: float) -> dict:
+        """What pulls the tool on level ``lid``: ``magnets`` (points),
+        ``axes`` (the footings' lines), ``pits`` (the excavations),
+        ``face_x`` / ``face_y`` (its faces flush with them)."""
+        from . import structure as S
+        if element == "beam":
+            # the columns' centres, and the footings' axes: a pad's centre,
+            # a strip's ends and line, a footing row's points (his test,
+            # 07/11/2026: a beam on a footing row — a wall's base — had
+            # nothing to hold it)
+            mags, axes = self._footing_snaps(doc, lid, z0)
+            return {"magnets": list(self._columns_reaching(doc, lid)) + mags,
+                    "axes": axes}
+        out: dict = {}
+        if shape != "strip":
+            # its faces flush with the walls', the plot's, the excavations'
+            # and the other columns' (his ask, 2026-10-03)
+            out["face_x"], out["face_y"] = self._face_lines(doc, lid)
+        if element == "column" and shape == "draw":
+            return out
+        # the walls' corners and T's (on their centre lines)
+        try:
+            mags = [tuple(p) for p in S.wall_corners(
+                [w for w in doc["walls"] if w["level"] == lid])]
+        except Exception:  # noqa: BLE001 — no magnets: a plain tool
+            mags = []
+        if element == "footing":
+            mags = [tuple(S.column_centre(c)) for c in
+                    self._level_struct(doc, lid, "column")] + mags
+        # …the columns of the levels below and above (their centres), a
+        # row's onto the rows' points: one column right over another (his
+        # ask, 08/11/2026 — it was set by eye)
+        if element == "column" or shape == "path":
+            try:
+                mags += self._stack_magnets(doc, lid,
+                                            shape in ("row", "path"))
+            except Exception:  # noqa: BLE001
+                compat.log_error("column magnets")
+        if element == "column":
+            # …the footings' axes: a pad's centre, a strip's line, a footing
+            # row's corners (his test, 07/11/2026: a column row in the
+            # basement did not stand on the footing row)
+            feet, out["axes"] = self._footing_snaps(doc, lid, z0, column=True)
+            mags = mags + feet
+        out["magnets"] = mags
+        if shape != "pad":
+            # a row / a strip along an excavation's side (_pits)
+            out["pits"] = self._pits(doc)
+        return out
 
     def _face_lines(self, doc: dict, level_id: str) -> tuple:
         """The x's of the upright lines and the y's of the level ones a
@@ -8719,8 +9059,10 @@ class ArchXQ:
         doc = self._live(self.doc())
         cols = self._level_struct(doc, lv["id"], "column")
         pits = self._pits(doc)
-        self._struct_done([self.pad_at(r["x"], r["y"], cols, self.foot_opts,
-                                       pits) for r in recs])
+        if self._struct_done([self.pad_at(r["x"], r["y"], cols,
+                                          self.foot_opts, pits)
+                              for r in recs]):
+            self._say_buried()
 
     @staticmethod
     def pad_at(x, y, cols: list, o: dict, pits: list) -> dict:
@@ -8744,9 +9086,45 @@ class ArchXQ:
 
     def _strips_drawn(self, recs: list[dict]) -> None:
         o = self.foot_opts
-        self._struct_done([{"type": "footing", "kind": "strip",
-                            "a": r["a"], "b": r["b"], "w": o["sw"],
-                            "d": o["d"]} for r in recs])
+        if self._struct_done([{"type": "footing", "kind": "strip",
+                               "a": r["a"], "b": r["b"], "w": o["sw"],
+                               "d": o["d"]} for r in recs]):
+            self._say_buried()
+
+    def _say_buried(self) -> None:
+        """The footings just made lie in an excavation whose floor is ABOVE
+        their level's: they are under it, out of sight — said, with the way
+        out (support #120, 25/11/2026: «nothing works»)."""
+        try:
+            from . import plotgeo
+            from . import structure as S
+            _i, lv, z0 = self._work_level()
+            doc = self._live(self.doc())
+            li = S.levels_info(doc, model.elevations)[lv["id"]]
+            top = z0 - li["slab"]
+            worst = None
+            for f in doc["structure"]:
+                if f["id"] not in self._last_made:
+                    continue
+                p = (float(f["x"]), float(f["y"])) if f.get("kind") == "pad" \
+                    else ((f["a"][0] + f["b"][0]) / 2,
+                          (f["a"][1] + f["b"][1]) / 2)
+                for poly, floor, _low, _g in self._pit_floors(
+                        doc, lv["id"], z0):
+                    if plotgeo.inside_polygon(p, poly):
+                        g = float(floor(p))
+                        if g > top + 0.05 and (worst is None or g > worst):
+                            worst = g
+            if worst is None:
+                return
+            compat.flash(self.viewport, tr(
+                "Made under the excavation's floor, out of sight: «{n}» "
+                "({z}) is lower than it ({g}). Raise the level: Project ▸ "
+                "Ground floor level", n=lv["name"],
+                z=compat.fmt_level(z0, unit=False),
+                g=compat.fmt_level(worst, unit=False)), 12000)
+        except Exception:  # noqa: BLE001 — only a notice
+            compat.log_error("buried footing notice")
 
     def _slab_ceiling(self) -> dict:
         """A slab drawn as a CEILING (0.15.0, B4: its own height) or a
@@ -8971,8 +9349,7 @@ class ArchXQ:
         history = self.viewport.history
         n = self._struct_done(recs, quiet=True)
         if not n:
-            compat.flash(self.viewport, tr("A slab is already there — "
-                                           "nothing new made"), 6000)
+            self._slab_there([])
             return
         first = history.undo_stack[-1] if history.undo_stack else None
         er_e, er_f = src["erase"]
@@ -9457,9 +9834,9 @@ class ArchXQ:
         ctrl = [list(p) for p in corners]
         if curves:                       # drawn with arcs (PLANO_CURVAS F1)
             corners = CV.expand(ctrl, curves)
-        slab, outer, holes, why = S.cut_opening(
-            self._level_struct(doc, lv["id"], "slab"), corners,
-            set(ids) if key == "slab" else set())
+        slabs = self._level_struct(doc, lv["id"], "slab")
+        picked = set(ids) if key == "slab" else set()
+        slab, outer, holes, why = S.cut_opening(slabs, corners, picked)
         # its OUTLINE cut (not only an opening inside): the outline lost area
         notched = slab is not None and abs(S._area(outer)) < abs(
             S._area(slab["corners"])) - 1e-4
@@ -9473,18 +9850,32 @@ class ArchXQ:
             return
         old = slab.get("holes") or []
         joined = bool(old) and len(holes) <= len(old)
-        if not notched and CV.same_loop(outer, slab["corners"]):
-            outer = slab["corners"]      # its outline as it was (its arcs')
-        # its curved openings — and the new one, drawn with arcs — exact
-        # again after the cut (shapely gives the rings back from anywhere)
-        holes, hcs = CV.kept_holes(slab, holes, (corners, ctrl, curves)
-                                   if curves else None)
-        new = CV._tidy_holes(dict(slab, corners=outer, holes=holes), hcs)
-        if notched:                      # its arcs no longer its outline:
-            new.pop("ctrl", None)        # the cut outline, exact, plain
-            new.pop("curves", None)
-        doc["structure"] = [new if e["id"] == slab["id"] else e
-                            for e in doc["structure"]]
+
+        def cut(slab, outer, holes) -> dict:
+            notched = abs(S._area(outer)) < abs(
+                S._area(slab["corners"])) - 1e-4
+            if not notched and CV.same_loop(outer, slab["corners"]):
+                outer = slab["corners"]  # its outline as it was (its arcs')
+            # its curved openings — and the new one, drawn with arcs — exact
+            # again after the cut (shapely gives the rings back from
+            # anywhere)
+            holes, hcs = CV.kept_holes(slab, holes, (corners, ctrl, curves)
+                                       if curves else None)
+            new = CV._tidy_holes(dict(slab, corners=outer, holes=holes), hcs)
+            if notched:                  # its arcs no longer its outline:
+                new.pop("ctrl", None)    # the cut outline, exact, plain
+                new.pop("curves", None)
+            return new
+        done = {slab["id"]: cut(slab, outer, holes)}
+        # another slab in the same place is cut too: else its own top closes
+        # the opening, only the lines seen (his house, 24/11/2026)
+        for s in S.slab_twins(slabs, slab, corners, slab["id"] in picked):
+            s2, o2, h2, _w = S.cut_opening([s], corners, set())
+            if s2 is None or (s.get("auto") and abs(S._area(o2)) < abs(
+                    S._area(s["corners"])) - 1e-4):
+                continue
+            done[s["id"]] = cut(s, o2, h2)
+        doc["structure"] = [done.get(e["id"], e) for e in doc["structure"]]
         self._commit_all(doc)
         how = tr("its edge notched") if notched else \
             tr("joined to the one beside it") if joined else ""
@@ -9501,7 +9892,7 @@ class ArchXQ:
         doc = self._live(self.doc())
         mine = self._level_struct(doc, lv["id"])
         walls = [w for w in doc["walls"] if w["level"] == lv["id"]]
-        out, dup = [], 0
+        out, dup, under = [], 0, []
         for r in recs:
             r = dict(r, level=lv["id"])
             if r["type"] == "column":
@@ -9526,9 +9917,24 @@ class ArchXQ:
                 continue
             if any(self._same(r, e) for e in mine + out):
                 dup += 1
+                if r["type"] == "slab" and not r.get("block"):
+                    under += [e.get("name") or "" for e in mine
+                              if self._same(r, e)]
                 continue
+            if r["type"] == "slab":
+                # a slab already there: never another one over it (his
+                # rule, 24/11/2026: «it has to block and warn»)
+                got = S.doubles_of(r, mine + out)
+                if got:
+                    dup += 1
+                    under += [e.get("name") or "" for e in got]
+                    continue
             out.append(r)
+        if under and not quiet:
+            self._slab_there(under)
         if not out:
+            if under and not quiet:
+                return 0
             if not quiet:
                 compat.flash(self.viewport, "Nothing new to build"
                              + (" — already there" if dup else ""), 4000)
@@ -9546,6 +9952,41 @@ class ArchXQ:
                          + (f" ({dup} already there, left out)" if dup
                             else ""), 5000)
         return n
+
+    def _slab_there(self, names, back=()) -> None:
+        """A slab was not made (or not put) over another one: a window says
+        so — a status line goes unseen. Never two at once; it does not
+        hold the tool (shown after the click)."""
+        there = sorted({n for n in names if n})
+        back = sorted({n for n in back if n})
+
+        def show() -> None:
+            if not self.alive:
+                return
+            old = getattr(self, "_slab_box", None)
+            if old is not None:
+                try:
+                    old.close()
+                except RuntimeError:
+                    pass
+            from PySide6.QtWidgets import QMessageBox
+            box = QMessageBox(self.window)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle(tr("There is already a slab here"))
+            box.setText(tr("Already here, at this height: {names}.",
+                           names=" · ".join(f"«{n}»" for n in there))
+                        if there else tr("A slab already fills this place "
+                                         "at this height."))
+            box.setInformativeText(
+                (tr("{names}: put back where it was.", names=" · ".join(
+                    f"«{n}»" for n in back)) + " " if back else "")
+                + tr("Two slabs one over the other are not allowed. Change "
+                     "the one that is there (its grips, Edit slabs), delete "
+                     "it, or give the new one another height («Top»)."))
+            box.setStandardButtons(QMessageBox.Ok)
+            self._slab_box = box
+            box.open()                       # (never holds the host)
+        QTimer.singleShot(0, show)
 
     @staticmethod
     def _same(a: dict, b: dict) -> bool:
@@ -9677,14 +10118,13 @@ class ArchXQ:
                     axis = [p]
                 else:
                     a, b = tuple(f["a"][:2]), tuple(f["b"][:2])
-                    p = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
                     poly = LineString([a, b]).buffer(float(f["w"]) / 2,
                                                       cap_style=2)
                     axis = [a, b]
                 if f.get("zt") is not None:      # as structure.build
                     top = z0 + float(f["zt"])
                 else:
-                    g = S.ground_under(doc, info, lid, p)
+                    g = S.footing_ground(doc, info, lid, f)
                     top = z0 - li["slab"] if g is None \
                         else min(z0 - li["slab"], g)
                 if f.get("kind") != "pad":
@@ -9832,6 +10272,36 @@ class ArchXQ:
         from . import terrain
         return [[tuple(p) for p in d["corners"]]
                 for d in doc.get("digs") or [] if not terrain.is_fill(d)]
+
+    @staticmethod
+    def _pit_floors(doc: dict, lid: str, z0: float) -> list:
+        """[(outline, (x, y) → its floor there, its lowest floor, (x, y) →
+        the ground there)] — the excavations a footing of level ``lid`` is drawn on: not those with
+        another level's floor between (a basement's pit, from the ground
+        floor)."""
+        from . import structure as S
+        from . import terrain as T
+        info = S.levels_info(doc, model.elevations)
+        plot = doc.get("plot")
+
+        def ground(p):
+            return T.ground_at(plot, p) if plot else z0
+        out = []
+        for d in doc.get("digs") or []:
+            if T.is_fill(d):
+                continue
+            try:
+                bots = T.dig_bottoms(d, doc)
+                low = min(bots)
+                if any(low - 1e-4 <= v["z0"] < z0 - 1e-4
+                       for k, v in info.items() if k != lid):
+                    continue
+                out.append(([tuple(p) for p in d["corners"]],
+                            lambda p, _d=d, _b=bots: T.bottom_at(
+                                _d, doc, p, _b), low, ground))
+            except Exception:  # noqa: BLE001 — one odd excavation: the rest
+                compat.log_error("the pit's floor")
+        return out
 
     @_project_first
     def struct_action(self, element: str, shape: str) -> None:
@@ -10052,6 +10522,12 @@ class ArchXQ:
                       "GuardTool": "guard", "GuardPickTool": "guard_pick",
                       "GlazingTool": "glazing", "VoidPickTool": "glazing",
                       "StreetTool": "street", "PlotSideTool": "street",
+                      "PavePathTool": "paving", "PaveAroundTool": "paving",
+                      "PaveRectTool": "paving",
+                      "PaveCentreRectTool": "paving",
+                      "PaveRotRectTool": "paving",
+                      "PavePolyTool": "paving",
+                      "PaveCircleTool": "paving",
                       "ProfileTool": "profile", "RoomPickTool": "profile",
                       "CopyTool": "copy", "CopyRoomTool": "copy",
                       "CopyPathTool": "copy", "CopyLineTool": "copy",
@@ -10098,6 +10574,42 @@ class ArchXQ:
     def wall_tool_out(self) -> bool:
         return self.tool_element() == "wall"
 
+    def _wall_lanes(self, lv: dict, doc: dict):
+        """A DXF / PDF under the level: its walls' two lines as «lanes» to
+        trace between (0.15.0, B8 — tracing.py); the layer walls come from,
+        or all. None: no drawing SEEN there (a hidden PDF pulls nothing)."""
+        u = self._drawing_shown(lv, doc)
+        if not (u and u.get("segs")):
+            return None
+        from . import importdxf, tracing
+        # (a line's layer is kept as its index in «layers»)
+        k = importdxf.layer_ids(u)
+        segs = [s for s in u["segs"] if k is None or (len(s) > 4
+                                                       and s[4] in k)]
+        try:
+            return tracing.lanes(segs, walls=k is not None)
+        except Exception:  # noqa: BLE001 — no lanes: as always
+            return None
+
+    def _wall_lanes_follow(self) -> None:
+        """The PDF's «Show» / the level's eye changed with the Wall out:
+        its lanes go (or come back) at once — not only when the tool is
+        picked again (his screen, 26/11/2026: the PDF hidden, the Wall
+        still pulled to its lines)."""
+        tool = getattr(self.viewport, "active_tool", None)
+        if not compat.ours(tool) or not hasattr(tool, "lanes") \
+                or getattr(tool, "axq_element", None) != "wall" \
+                or self.wall_opts.get("shape") != "chain":
+            return
+        doc = self.doc()
+        lv = next((r for r in doc["levels"]
+                   if r["id"] == getattr(tool, "level_id", None)), None)
+        if lv is None:
+            return
+        tool.lanes = self._wall_lanes(lv, doc)
+        if not tool.lanes:
+            tool.lane = None
+
     @_project_first
     def start_wall_tool(self) -> None:
         """The shape picked in the options bar, drawing on the current
@@ -10108,29 +10620,20 @@ class ArchXQ:
         if cls is None:
             return
         _i, lv, z0 = self._work_level()
+        if not self._base_typed:             # (a selected wall's raise:
+            self.wall_opts["base"] = 0.0     # not the next one's)
         self._wall_cache = self._live_walls(self.doc(), lv["id"])
         tool = cls(self._walls_done, self._wall_cancelled, z0,
-                   lambda: self.wall_opts, lambda: self._wall_cache)
+                   lambda: self.wall_opts, self._level_reader(lv["id"]))
         tool.level_id = lv["id"]
+        tool.openings = self._wall_openings
         doc = self.doc()
         if self.has_plot(doc):               # the building's inside: the plot
             cs = doc["plot"]["corners"]
             tool.inside_ref = (sum(p[0] for p in cs) / len(cs),
                                sum(p[1] for p in cs) / len(cs))
-        # a DXF under this level: its walls' two lines as «lanes» to trace
-        # between (0.15.0, B8 — tracing.py); the layer walls come from, or all
-        u = self._drawing(lv["id"], doc)
-        if u and u.get("segs") and shape == "chain":
-            from . import tracing
-            # (a line's layer is kept as its index in «layers»)
-            from . import importdxf
-            k = importdxf.layer_ids(u)
-            segs = [s for s in u["segs"] if k is None or (len(s) > 4
-                                                           and s[4] in k)]
-            try:
-                tool.lanes = tracing.lanes(segs)
-            except Exception:  # noqa: BLE001 — no lanes: as always
-                tool.lanes = None
+        if shape == "chain":
+            tool.lanes = self._wall_lanes(lv, doc)
         self.method = shape
         self._activate(tool)
         # the shape lit: drawing — after the click that brought us here
@@ -10213,6 +10716,19 @@ class ArchXQ:
         doc["openings"] = [o for o in (hole(o) for o in ops) if keep(o)]
         return doc
 
+    _op_cache = (None, ())
+
+    def _wall_openings(self) -> list:
+        """The doors and windows of ``_wall_cache``'s walls (a wall tool:
+        over them the walls' own points pull, not their trim's)."""
+        walls = getattr(self, "_wall_cache", None) or []
+        if self._op_cache[0] is not walls:
+            ids = {w["id"] for w in walls}
+            self._op_cache = (walls, [
+                x for x in self.doc().get("openings") or []
+                if x.get("wall") in ids])
+        return self._op_cache[1]
+
     def _live_walls(self, doc: dict, level_id: str) -> list[dict]:
         """The level's walls still standing (see ``_live``)."""
         return [w for w in self._live(doc)["walls"]
@@ -10268,6 +10784,21 @@ class ArchXQ:
             self.locked_note()
             return
         deep_was = self._deepest(before)
+        around_was = self._around_sig(before)
+        try:
+            from . import structure as _S
+            # an opening closed / moved: in its twin slab too
+            doc = _S.twin_openings(before, doc)
+        except Exception:  # noqa: BLE001 — never block a commit
+            compat.log_error("twin openings")
+        try:
+            # a slab put over another one: left out, and said
+            doc, twice = _S.no_doubles(before, doc)
+            if twice:
+                self._slab_there([t for _s, t, _b in twice],
+                                 [s for s, _t, back in twice if back])
+        except Exception:  # noqa: BLE001 — never block a commit
+            compat.log_error("no doubles")
         asked = doc                      # (what was drawn: before autoslabs)
         # a column of a «Column row» changed on its own (the options bar,
         # the AI, a batch): the change goes to the row, all made again —
@@ -10335,7 +10866,7 @@ class ArchXQ:
                 part = None
             compat.commit_build(self.viewport, self.app.key, doc,
                                 model.elevations, compat.level_layer, part)
-            self._ground_follows(deep_was)
+            self._ground_follows(deep_was, around_was)
         self._reveal_new(before, asked)  # drawn with its chip off: back on
         self._apply_parts()              # «Show», and what hides in walls
         lv_id = getattr(getattr(self.viewport, "active_tool", None),
@@ -10382,13 +10913,36 @@ class ArchXQ:
         except Exception:  # noqa: BLE001
             return None
 
-    def _ground_follows(self, deep_was) -> None:
+    @staticmethod
+    def _around_sig(doc: dict):
+        """What a sidewalk «around the house» follows — the ground floor's
+        walls' footprints — or None (none of them)."""
+        if not any(p.get("how") == "around"
+                   for p in doc.get("pavings") or ()):
+            return None
+        try:
+            from . import paving as PV
+            return tuple(round(f.area, 4) for f in PV.footprints(doc)) + \
+                tuple(tuple(round(c, 3) for c in f.bounds)
+                      for f in PV.footprints(doc))
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _ground_follows(self, deep_was, around_was=None) -> None:
         """Footings / column feet went deeper (or back up): the terrain's
         ground goes down under them — rebuilt in the SAME Ctrl+Z (a
-        customer's report, 2026-10-13: footings poked out under it)."""
+        customer's report, 2026-10-13: footings poked out under it). A
+        sidewalk round the house follows its walls the same way."""
         from . import terrain as T
         doc = self.doc()
         if not self.has_plot(doc):
+            return
+        if around_was is not None and self._around_sig(doc) != around_was:
+            hist = self.viewport.history
+            first = hist.undo_stack[-1] if hist.undo_stack else None
+            self._commit_terrain(doc)
+            if first is not None:
+                compat.join_last_steps(hist, first)
             return
         deep = self._deepest(doc)
         same = deep == deep_was or (deep is not None and deep_was is not None
@@ -10407,12 +10961,26 @@ class ArchXQ:
         if first is not None:
             compat.join_last_steps(hist, first)
 
+    def _base_over(self, base: float, wall: dict) -> bool:
+        """A wall's Base at (or over) its top: said — nothing is made."""
+        top = self._wall_height(wall)
+        if base <= top - 0.10 + 1e-9:
+            return False
+        compat.flash(self.viewport, tr(
+            "Base {b}: over the wall's top ({h}) — a lower Base, or a "
+            "Height of its own", b=compat.fmt_level(base),
+            h=compat.fmt_level(top)), 7000)
+        return True
+
     def _walls_done(self, recs: list[dict]) -> None:
         from . import walls as W
         i, lv, z0 = self._work_level()
         doc = self._live(self.doc())
         o = self.wall_opts
         height = "level" if o["height"] == "level" else float(o["h"])
+        base = round(float(o.get("base", 0.0) or 0.0), 4)
+        if self._base_over(base, {"level": lv["id"], "height": height}):
+            return                           # the tool stays: another Base
         mine = [w for w in doc["walls"] if w["level"] == lv["id"]]
         out, refused, carried = [], [], 0
         for k, r in enumerate(recs):
@@ -10441,7 +11009,7 @@ class ArchXQ:
                     r["clad"] = o["clad"]
                 if isinstance(o.get("gw"), dict) and not edition.lite():
                     r["gw"] = copy.deepcopy(o["gw"])
-            out.append(dict(r, level=lv["id"], height=height, base=0.0))
+            out.append(dict(r, level=lv["id"], height=height, base=base))
         # touching a wall's face by its corner = joining that corner
         out = W._to_corner(mine + out)[len(mine):]
         if not out:
@@ -10467,6 +11035,8 @@ class ArchXQ:
         compat.flash(self.viewport, f"{n} wall{'s' if n > 1 else ''} on "
                      f"«{lv['name']}» — Ctrl+Z undoes "
                      f"{'them' if n > 1 else 'it'}"
+                     + (" · " + tr("Base {b}", b=compat.fmt_level(base))
+                        if abs(base) > 1e-6 else "")
                      + (f" · {carried} took the thickness of the wall "
                         "they carry on" if carried else "")
                      + (f" ({len(refused)} too short, left out)"
@@ -11424,7 +11994,11 @@ class ArchXQ:
         elif key == "block":
             self.start_block()
         elif key == "surroundings":
-            self.start_street()
+            # the one used last (Street or Paving — the library's chips)
+            if getattr(self, "_surr_last", "street") == "paving":
+                self.start_paving()
+            else:
+                self.start_street()
 
     #: a slab's and a block's own sizes, kept apart (the slab tool draws both)
     SLAB_SIDE = ("t", "base")
@@ -11584,6 +12158,247 @@ class ArchXQ:
             return
         self.apply_element(new)
         self._again(dlg, lambda: self.edit_element(el["id"]))
+
+    # ---- Surroundings: paving (paving.py / pavingui.py — Pro) ----------------------
+    @_project_first
+    def start_paving(self) -> None:
+        """«Surroundings» ▸ Paving (PLANO_PAVIMENTOS.md, his OK 26/11/2026):
+        on the plot's ground — a shape (the plot's tools), a path (its axis
+        point by point) or one click round the house. The library on the
+        right: the paving, how, its width and height. The tool stays out
+        for the next one (Esc = done)."""
+        if self._pro_only("paving"):
+            return
+        from . import paving as PV
+        from . import pavingui as PU
+        self._surr_last = "paving"
+        self.hub.close_sub()
+        self._sel_at_phase = set(self._lib_picked()[1])   # the tool wins
+        doc = self.doc()
+        if not self.has_plot(doc):
+            self._say_at_cursor(tr("No plot yet — a paving is drawn on "
+                                   "it.") + "\n" +
+                                tr("Draw the plot first: Terrain › Draw "
+                                   "plot."))
+            return
+        gi = self._ground_index(doc)
+        if self.floor != gi:                 # with the ground floor's walls
+            self.set_floor(doc["levels"][gi]["id"], quiet=True)
+        _i, lv, z0 = self._work_level()
+        lid = lv["id"]
+        o = self.paving_opts
+        how = o.get("how", "rect")
+        if how == "around" and not PV.footprints(doc):
+            o["how"] = how = "rect"
+            QTimer.singleShot(0, self._library_show)
+            self._say_at_cursor(tr("No walls on the ground floor yet — "
+                                   "«Around the house» goes round them.")
+                                + "\n" + tr("Draw the paving as a shape "
+                                             "for now (a rectangle)."))
+        walls = self._reader(lambda d: [w for w in d["walls"]
+                                        if w["level"] == lid])
+        if how == "path":
+            tool = PU.PavePathTool(self._paving_path, self._wall_cancelled,
+                                   z0, lambda: o, walls)
+            say = tr("click its axis point after point (Enter ends it, C "
+                     "closes it into a ring)")
+        elif how == "around":
+            tool = PU.PaveAroundTool(lambda *_a: None, self._wall_cancelled,
+                                     z0, lambda: o, walls)
+            tool.on_pick = self._paving_around
+            say = tr("click on the house — a sidewalk all round its walls")
+        else:
+            tool = PU.shape_tool(how, self._paving_shape,
+                                 self._wall_cancelled)
+            say = tr("draw its outline on the plot")
+        tool.level_id = lid
+        self._activate(tool)
+        self._refresh_around_targets()
+        QTimer.singleShot(0, self._library_show)
+        compat.flash(self.viewport, tr("Paving — what it is and how on the "
+                                       "right; {say}", say=say), 6000)
+
+    def _refresh_around_targets(self) -> None:
+        tool = getattr(self.viewport, "active_tool", None)
+        if type(tool).__name__ == "PaveAroundTool":
+            from . import pavingui as PU
+            o = self.paving_opts
+            tool.targets = PU.around_targets(self.doc(), dict(o))
+            tool.REACH = float(o.get("wa", 1.0)) + 0.5
+            self.viewport.update()
+
+    def _paving_add(self, how: str, pts, closed: bool = False,
+                    at=None) -> None:
+        """A paving drawn: made — one Ctrl+Z; one that can't be made is
+        said by the mouse (the tool stays out: try again)."""
+        from . import paving as PV
+        doc = self._live(self.doc())
+        rec = PV.new(doc.get("pavings") or [], how, pts,
+                     dict(self.paving_opts, closed=closed), at=at)
+        why = PV.why_not(rec, doc)
+        if why:
+            self._say_at_cursor(tr(why) + ".")
+            return
+        doc["pavings"] = list(doc.get("pavings") or []) + [rec]
+        doc = self._commit_terrain(doc)
+        compat.select_ids(self.viewport, {rec["id"]})
+        compat.flash(self.viewport, tr(
+            "«{n}» — {a}. Double-click it to change it; Ctrl+Z undoes it",
+            n=rec["name"], a=compat.fmt_area(PV.area(rec, doc))), 6000)
+        self._refresh_around_targets()
+        QTimer.singleShot(0, self._library_show)
+
+    def _paving_shape(self, corners) -> None:
+        from . import plotgeo, terrain
+        corners = terrain.on_boundary(self.doc(), corners)
+        self._paving_add("shape", plotgeo.clean(corners))
+
+    def _paving_path(self, pts, closed) -> None:
+        self._paving_add("path", pts, closed=bool(closed))
+
+    def _paving_around(self, k: int) -> None:
+        from . import paving as PV
+        fps = PV.footprints(self.doc())
+        if not 0 <= k < len(fps):
+            return
+        p = fps[k].representative_point()
+        self._paving_add("around", [], at=[p.x, p.y])
+
+    def _paving_pick(self, changes: dict) -> None:
+        """The library's paving shelf: a card, «How», a width, a height —
+        for the next one drawn and, with pavings selected, for them (one
+        Ctrl+Z). A deck comes 15 cm up; another card after it, flush again
+        (a height typed by hand stays)."""
+        from . import paving as PV
+        o = self.paving_opts
+        ch = dict(changes)
+        if "card" in ch and "h" not in ch and abs(
+                float(o.get("h", 0.0)) - PV.card_h(o.get("card"))) < 1e-6:
+            ch["h"] = PV.card_h(ch["card"])
+        o.update(ch)
+        if "how" in ch:                      # that tool, at once
+            QTimer.singleShot(0, self.start_paving)
+            QTimer.singleShot(0, self._library_show)
+            return
+        if "wa" in ch:
+            self._refresh_around_targets()
+        sel_key, ids = self._lib_picked()
+        if sel_key == "paving" and ids:
+            doc = self._live(self.doc())
+            out = []
+            for r in doc.get("pavings") or []:
+                if r["id"] in ids:
+                    r = dict(r)
+                    if "card" in changes:
+                        if "h" not in changes and abs(float(r.get(
+                                "h", 0.0)) - PV.card_h(r.get("card"))) < 1e-6:
+                            r["h"] = PV.card_h(changes["card"])
+                        r["card"] = changes["card"]
+                    if "h" in changes:
+                        r["h"] = round(float(changes["h"]), 3)
+                    if "w" in changes and r.get("how") == "path":
+                        r["w"] = round(float(changes["w"]), 3)
+                    if "wa" in changes and r.get("how") == "around":
+                        r["w"] = round(float(changes["wa"]), 3)
+                out.append(r)
+            if out != (doc.get("pavings") or []):
+                doc["pavings"] = out
+                self._commit_terrain(doc)
+                # (still selected: its library stays — never marked as the
+                # selection a phase found, which gives the strip up: his
+                # test 26/11, it vanished as a bar was let go)
+                compat.select_ids(self.viewport, set(ids))
+                compat.flash(self.viewport, tr("Paving changed — Ctrl+Z "
+                                               "undoes it"), 4000)
+        QTimer.singleShot(0, self._library_show)
+
+    def paving_of(self, group) -> str | None:
+        """The paving a group stands for — its id — or None."""
+        if compat.kind_of(group) != "paving":
+            return None
+        return compat._rec(group).get("id")
+
+    def edit_paving(self, pid: str) -> None:
+        """A paving's own window (modal, the model following it live): its
+        paving, height, width; its material; delete. Apply = one Ctrl+Z,
+        the window kept open."""
+        if self._pro_only("paving"):
+            return
+        from . import livewin
+        from . import materials as M
+        from . import paving as PV
+        from . import pavingui as PU
+        doc = self.doc()
+        rec = next((r for r in doc.get("pavings") or [] if r["id"] == pid),
+                   None)
+        if rec is None or not self.has_plot(doc):
+            return
+        self.hub.close_sub()
+        dlg = PU.PavingDialog(rec, doc, self.window)
+        self._mat_tab(dlg, "paving", pid)
+
+        def apply(new: dict) -> None:
+            import copy
+            d = self.doc()               # fresh (the window's boxes wrote)
+            d["pavings"] = [copy.deepcopy(new) if r["id"] == pid else r
+                            for r in d.get("pavings") or []]
+            self._commit_terrain(d)
+            compat.select_ids(self.viewport, {pid})
+            compat.flash(self.viewport, tr("«{n}» updated — Ctrl+Z undoes "
+                                           "it", n=new["name"]), 5000)
+            self.refresh()
+            dlg.doc = self.doc()
+
+        self._in_place(dlg, apply)
+
+        def read():
+            _a, r = dlg.result_data()
+            tab = getattr(dlg, "_mat_tab", None)
+            return r, (tab.change() if tab is not None else None)
+
+        def draw(r, mat=None) -> None:
+            d = self.doc()
+            if PV.why_not(r, d):
+                return
+            d["pavings"] = [r if x["id"] == pid else x
+                            for x in d.get("pavings") or []]
+            if mat is not None:
+                d = M.merge(d, mat)
+            self._live_back()
+            compat.terrain_live(self.viewport, d, PLOT_Z, PLOT_COLOR,
+                                self._live_meshes)
+            compat.touch_scene(self.viewport, light=True)
+
+        def back() -> None:
+            if self._live_meshes:
+                self._live_back()
+                compat.touch_scene(self.viewport, light=True)
+        try:
+            livewin.Live(dlg, read, draw, back)
+        except Exception:  # noqa: BLE001 — the window works without it
+            import traceback
+            traceback.print_exc()
+        if not dlg.exec():
+            return
+        action, new = dlg.result_data()
+        self._mat_take(dlg, action)
+        if action == "delete":
+            self.delete_paving(pid)
+            return
+        apply(new)
+
+    def delete_paving(self, pid: str) -> None:
+        """One paving out — the ground there again (one Ctrl+Z)."""
+        doc = self._live(self.doc())
+        rec = next((r for r in doc.get("pavings") or [] if r["id"] == pid),
+                   None)
+        if rec is None or not self.has_plot(doc):
+            return
+        doc["pavings"] = [r for r in doc["pavings"] if r["id"] != pid]
+        self._commit_terrain(doc)
+        self.refresh()
+        compat.flash(self.viewport, tr("«{n}» deleted — Ctrl+Z brings it "
+                                       "back", n=rec["name"]), 5000)
 
     # ---- Tools ▸ Along a path: profiles (along.py — Pro) ------------------------------
     def start_profile(self) -> None:
@@ -13894,6 +14709,17 @@ class ArchXQ:
                 b.triggered.connect(lambda _=False, t=text: QTimer.singleShot(
                     0, lambda: self._dig_edit_from_menu(t)))
             return
+        pvs = [x for x in (self.paving_of(g) for g in groups) if x]
+        if len(pvs) == 1:                        # a paving
+            sub = menu.addMenu("ArchXQ")
+            a = sub.addAction("Paving…")
+            a.setStatusTip("Its paving, its height, its width; its material")
+            a.triggered.connect(lambda _=False, i=pvs[0]: QTimer.singleShot(
+                0, lambda: self.edit_paving(i)))
+            b = sub.addAction("Delete paving")
+            b.triggered.connect(lambda _=False, i=pvs[0]: QTimer.singleShot(
+                0, lambda: self.delete_paving(i)))
+            return
         if not any(compat.kind_of(g) for g in groups):
             # lines / a flat face of IngeTrazo's: an ArchXQ slab (F3a)
             src, why = self._outline_source(selection)
@@ -14081,15 +14907,25 @@ class ArchXQ:
         if now:
             self.set_floor(want)
         else:
-            QTimer.singleShot(0, lambda: self._row_later(want))
+            from_terrain = self.terrain_current and want != TERRAIN_ROW
+            QTimer.singleShot(0, lambda: self._row_later(want, from_terrain))
 
-    def _row_later(self, want: str) -> None:
+    def _row_later(self, want: str, from_terrain: bool = False) -> None:
         """The phase's row, once the element picked with it is known: the
         excavation tool, picked from the Terrain phase, works on its level
         (PLANO_ESCAVACAO_NIVEL.md) — the Terrain row does not take it back."""
         if want == TERRAIN_ROW and self.element == "excavation":
             return
-        self.set_floor(want)
+        self.set_floor(want, quiet=from_terrain)
+        if from_terrain:
+            # why the row moved by itself (support #120, 25/11/2026: «it
+            # switches to Level 1 — is it a bug?»)
+            lv = next((r for r in self.doc()["levels"] if r["id"] == want),
+                      None)
+            if lv is not None:
+                compat.flash(self.viewport, tr(
+                    "Walls, footings and the rest go on a level, not on the "
+                    "Terrain: working on «{n}»", n=lv["name"]), 5000)
 
     # ---- Settings ------------------------------------------------------------------
     def build_demo(self) -> None:
@@ -14372,7 +15208,7 @@ class ArchXQ:
         el = self.tool_element()
         if el == "wall":
             QTimer.singleShot(0, self.start_wall_tool)
-        elif el in ("column", "beam", "slab"):
+        elif el in ("column", "beam", "slab", "footing"):
             QTimer.singleShot(0, lambda: self.start_struct_tool(el))
         elif el in ("door", "window", "void"):
             QTimer.singleShot(0, lambda: self.start_opening_tool(el))
@@ -14431,6 +15267,7 @@ class ArchXQ:
         compat.set_layer_visible(self.viewport, name,
                                  not compat.layer_visible(self.viewport, name))
         self._sync_refs()                # its reference with it
+        self._wall_lanes_follow()        # …and its lines pulling the Wall
         self._fill_levels(doc)
         self._outline_soon()
 
@@ -14524,6 +15361,12 @@ class ArchXQ:
             return
         self._apply_ref_changes(dlg.ref_changes)
         action, name, height = dlg.result_data()
+        if action == "gen_ref":
+            # «Generate…» (the Reference Generator, his ask 26/11): what was
+            # typed kept, then its window for THIS level
+            self._keep_level_typed(key, dlg, name, height)
+            QTimer.singleShot(0, lambda k=key: self.open_reference_generator(k))
+            return
         if action.startswith("ref_"):
             self._level_then_tool(key, dlg, name, height, action)
             return
@@ -14815,6 +15658,8 @@ class ArchXQ:
             return "Excavations", g.name or "Excavation"
         if kind == "fill":
             return "Fills", g.name or "Fill"
+        if kind == "paving":
+            return "Paving", g.name or "Paving"
         if kind == "wall":
             return "Walls", g.name or "Wall"
         if kind in ("column", "beam", "slab", "footing", "roof", "ramp",
@@ -15044,6 +15889,17 @@ class ArchXQ:
         by_layer = {compat.TERRAIN_LAYER: TERRAIN_ROW}
         by_layer.update({compat.level_layer(r["name"]): r["id"]
                          for r in doc["levels"]})
+        if any(compat.kind_of(g) == "paving" for g in groups):
+            # a paving is the Terrain's AND the ground level's (its tool
+            # draws there, round the house): picked, the level stays —
+            # another level: the ground one
+            rest = [g for g in groups if compat.kind_of(g) != "paving"]
+            if not rest:
+                from . import paving as _PV
+                gl = _PV.ground_level(doc)
+                here = self.current_key()
+                return here if here in (TERRAIN_ROW, gl) else gl
+            groups = rest
         where = {by_layer.get(getattr(g, "layer", None)) for g in groups}
         return next(iter(where)) if len(where) == 1 and None not in where \
             else None
@@ -15153,6 +16009,10 @@ class ArchXQ:
             dig = self.dig_of(g) if g is not None else None
             if dig is not None:
                 QTimer.singleShot(0, lambda: self.edit_dig(dig))
+                return
+            pv = self.paving_of(g) if g is not None else None
+            if pv is not None:
+                QTimer.singleShot(0, lambda: self.edit_paving(pv))
 
     def _menu_check(self, text: str, on: bool) -> None:
         a = getattr(self, "menu_acts", {}).get(text)
@@ -15185,6 +16045,7 @@ class ArchXQ:
         cur = (cur - {key}) if on else (cur | {key})
         compat.set_ref_off(self.viewport, self.app.key, cur)
         self._sync_refs()
+        self._wall_lanes_follow()                # its lines with it
         self._fill_levels(self.doc())
         if self.element == "reference":         # the bar's «Show» follows
             self._refill_options()
@@ -15283,7 +16144,7 @@ class ArchXQ:
 
     # ---- View bar ----------------------------------------------------------------
     #: the view bar's «Show» chips → the kinds of groups they show / hide
-    SHOW_KINDS = {"terrain": ("plot", "dig", "fill", "street"),
+    SHOW_KINDS = {"terrain": ("plot", "dig", "fill", "street", "paving"),
                   "structure": ("column", "beam", "slab", "footing", "ramp",
                                 "stair", "guard", "copy"),
                   # (a profile along a wall shows and hides with it)
@@ -15640,7 +16501,7 @@ class ArchXQ:
 
     #: what the Terrain «level» holds in the plan (the streets too: on the
     #: ground level in the file, outside the building in the plan)
-    TERRAIN_KINDS = ("plot", "dig", "fill", "street")
+    TERRAIN_KINDS = ("plot", "dig", "fill", "street", "paving")
 
     def _plan_here(self) -> str | None:
         """The row the plan shows: a level's id, TERRAIN_ROW — or None (not
@@ -15749,6 +16610,14 @@ class ArchXQ:
         if kind == "dig":
             rows = getattr(self, "_dig_rows", {}).get(compat._rec(g).get("id"))
             return not rows or here not in rows
+        if kind == "paving":
+            # the ground level's plan too: its tool draws there, round the
+            # house (as a street)
+            try:
+                from . import paving as _PV
+                return _PV.ground_level(self.doc()) != here
+            except Exception:  # noqa: BLE001
+                return True
         if kind in self.TERRAIN_KINDS:
             return True
         lid = compat._rec(g).get("level")
@@ -16527,8 +17396,8 @@ class ArchXQ:
 
     # ---- an empty Opening's LIBRARY (László #117, 23/11/2026) -----------------------
     #: the library's options that are an Opening's trim / stone sill
-    VOID_TRIM = ("trim", "trim_w", "trim_d", "sill_k", "sill_d", "sill_t",
-                 "sill_x")
+    VOID_TRIM = ("trim", "trim_w", "trim_d", "sill_k", "sill_side",
+                 "sill_d", "sill_t", "sill_x")
 
     def _void_record(self) -> dict | None:
         """The EMPTY Opening picked (a void of a wall — not a slab's
@@ -17098,6 +17967,8 @@ class ArchXQ:
         def explodes(c) -> bool:
             return isinstance(c, ExplodeGroupCommand) or any(
                 explodes(k) for k in getattr(c, "commands", None) or ())
+        if not explodes(cmd):
+            self._pavings_gone(history, cmd)    # (walls too: below)
         if not doc.get("built") or explodes(cmd):
             return
         if len(live["walls"]) == len(doc["walls"]):
@@ -17108,6 +17979,25 @@ class ArchXQ:
         finally:
             self._adopting = False
         compat.join_last_steps(history, cmd)
+
+    def _pavings_gone(self, history, cmd) -> bool:
+        """A paving deleted with the host's Delete key: the ground there
+        made again at once (else a hole until the next change) — ONE
+        Ctrl+Z with the delete. True: done."""
+        try:
+            raw = model.load(self.app.document_data(None)).get("pavings")                 or []
+        except Exception:  # noqa: BLE001
+            return False
+        doc = self.doc()
+        if not raw or len(doc.get("pavings") or []) == len(raw)                 or not self.has_plot(doc):
+            return False
+        self._adopting = True
+        try:
+            self._commit_terrain(doc)
+        finally:
+            self._adopting = False
+        compat.join_last_steps(history, cmd)
+        return True
 
     def _stamp_old(self) -> None:
         """Elements built by an older version (a file opened) carry no
@@ -17232,6 +18122,23 @@ class ArchXQ:
         except Exception:  # noqa: BLE001 — the file stays as it was
             compat.log_error("heal old rim")
 
+    def _heal_old_ends(self) -> None:
+        """(24/11/2026, his house: «as it was before») A file whose walls
+        with layers were built before the finish went round their ends and
+        cuts — or whose stone sills stood out into the rooms: rebuilt once as it opens, in one step (the file then to be
+        saved). In silence; a file without one is not touched."""
+        if not self.alive or not self.active:
+            return
+        try:
+            from . import structure as S
+            doc = self._live(self.doc())
+            if S.old_ends(doc, model.elevations,
+                          *compat.ends_dressed(self.viewport)) \
+                    or S.old_sills(doc, *compat.sills_turned(self.viewport)):
+                self._commit_all(doc)
+        except Exception:  # noqa: BLE001 — the file stays as it was
+            compat.log_error("heal old ends")
+
     def _on_doc_changed(self) -> None:
         """The host says the document changed — it says so for every
         change of the scene, view ones too. ArchXQ rebuilds its pieces
@@ -17277,6 +18184,7 @@ class ArchXQ:
         if path != getattr(self, "_healed_for", 0):
             self._healed_for = path
             QTimer.singleShot(0, self._heal_old_rim)
+            QTimer.singleShot(0, self._heal_old_ends)
         try:
             data = repr(self.app.document_data(None))
         except Exception:  # noqa: BLE001
@@ -17597,6 +18505,7 @@ class ArchXQ:
         self._sync_host_style(viewport)
         self._watch_view_mark(viewport)
         self._draw_level_sheets(viewport, painter)   # under the rest
+        self._ghost_drawn = False
         self._draw_standing(viewport, painter)
         tool = getattr(viewport, "active_tool", None)
         # another tool took over (a host tool, another method): the options
@@ -17620,6 +18529,8 @@ class ArchXQ:
         draw = getattr(tool, "draw_overlay", None)
         if callable(draw) and compat.ours(tool):
             try:
+                if self._ghost_drawn:
+                    self._draw_rubber(viewport, painter, tool)
                 draw(viewport, painter)
             except Exception:  # noqa: BLE001 — never break the host's paint
                 paintlog.failed()
@@ -17794,6 +18705,7 @@ class ArchXQ:
                 and here != TERRAIN_ROW
             if not ghosts and not terrain:
                 return
+            self._ghost_drawn = True
             cache = getattr(self, "_ghost_cache", {})
             loops = []
             gwalls = []                # their walls: the centre-line pull
@@ -17868,8 +18780,71 @@ class ArchXQ:
                 if pa and pb:
                     painter.drawLine(QPointF(*pa[:2]), QPointF(*pb[:2]))
             painter.restore()
+            if here != TERRAIN_ROW:
+                self._draw_over_ghost(viewport, painter, doc, here, z)
         except Exception:  # noqa: BLE001 — never break the host's paint
             paintlog.failed()
+
+    #: a ghost was drawn in this frame (the tool's lines go over it too)
+    _ghost_drawn = False
+    _own_lines = None                    # (key, the level's lines in plan)
+    OWN_WIDTH = 2.4                      # (the ghost's under it, all of it)
+
+    def _draw_over_ghost(self, viewport, painter, doc, lid, z) -> None:
+        """The level worked on over the ghost's green (overghost.py): a slab,
+        an opening, a wall made right on the level below's lines is seen."""
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QColor, QPen
+
+        from . import overghost
+        from .openingtools import PLAN_INK
+        if not compat.layer_visible(viewport, compat.level_layer(
+                next(r["name"] for r in doc["levels"] if r["id"] == lid))):
+            return
+        shown = frozenset(
+            compat._rec(g).get("id") for g in viewport.scene.groups
+            if compat.kind_of(g) in compat.BUILT_KINDS
+            and compat._rec(g).get("level") == lid
+            and compat.shown(viewport, g))
+        key = (lid, shown, repr([e for e in doc.get("walls") or []
+                                 if e["level"] == lid]),
+               repr([e for e in doc.get("structure") or []
+                     if e.get("level") == lid
+                     or e.get("type") in ("stair", "ramp")]),
+               repr(doc["levels"]))
+        if self._own_lines is None or self._own_lines[0] != key:
+            self._own_lines = (key, overghost.own_lines(
+                doc, lid, shown, model.elevations))
+        painter.save()
+        painter.setRenderHint(painter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(PLAN_INK), self.OWN_WIDTH))
+        for a, b in self._own_lines[1]:
+            pa = compat.to_pixel(viewport, a[0], a[1], z)
+            pb = compat.to_pixel(viewport, b[0], b[1], z)
+            if pa and pb:
+                painter.drawLine(QPointF(*pa[:2]), QPointF(*pb[:2]))
+        painter.restore()
+
+    @staticmethod
+    def _draw_rubber(viewport, painter, tool) -> None:
+        """What the tool is drawing, over the ghost: the host draws its
+        lines under ArchXQ's (a wall tool draws its walls over, itself)."""
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QColor, QPen
+
+        from . import plottools
+        lines = getattr(tool, "rubber_band_lines", None)
+        if not callable(lines) or hasattr(tool, "preview"):
+            return
+        painter.save()
+        painter.setRenderHint(painter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(plottools.ACCENT), 2.4))
+        for seg in lines() or ():
+            pa = viewport._world_to_pixel(seg[0])
+            pb = viewport._world_to_pixel(seg[1])
+            if pa and pb:
+                painter.drawLine(QPointF(*pa[:2]), QPointF(*pb[:2]))
+        painter.restore()
 
     @staticmethod
     def _terrain_loops(doc: dict) -> list:
@@ -17896,6 +18871,15 @@ class ArchXQ:
                             for poly in SR._polys(sh[part]):
                                 loops.append(list(poly.exterior.coords)[:-1])
             except Exception:  # noqa: BLE001 — the Lite, or none drawn
+                pass
+        if doc.get("pavings"):
+            try:
+                from . import paving as PV
+                for rec, ps in PV.built_all(doc):
+                    for outer, holes in ps:
+                        loops.append([tuple(p) for p in outer])
+                        loops += [[tuple(p) for p in h] for h in holes]
+            except Exception:  # noqa: BLE001 — a ghost never breaks
                 pass
         return loops
 
@@ -18245,6 +19229,9 @@ class ArchXQ:
             # the CAD drawing is traced over in the PLAN; in 3D it only
             # floated over the model (his demo house, 2026-10-09)
             self._draw_underlay(viewport, painter)
+            # the walls already drawn, over it (before the openings' cuts:
+            # a door's stretch goes back to white, its symbol on top)
+            self._draw_traced_walls(viewport, painter)
         if self.plan_on:
             if not self.terrain_current:
                 self._draw_opening_cuts(viewport, painter)

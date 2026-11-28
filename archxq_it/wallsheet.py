@@ -187,6 +187,53 @@ def paint(pc, parts: list) -> int:
     return n_lines
 
 
+def paint_solid(pc, parts: list, plain: list = ()) -> int:
+    """The layered walls FILLED as the plain ones are, where their layers
+    are not drawn (farther than 1:50): the host chains a wall's cut faces
+    into rings, and the joints between its layers close some of them inside
+    the wall's own — that layer came out empty, the core of one wall white
+    beside the next one's black (his house's plan at 1:75, 24/11/2026).
+    ``parts``: as ``paint``'s; ``plain``: the other walls' shapes on paper
+    (no line where they meet). Returns the pieces laid."""
+    from shapely.ops import unary_union
+    shapes = [p[3] for p in parts if not p[3].is_empty]
+    if not shapes:
+        return 0
+    # (the layers' own edges are the same line, to the rounding)
+    whole = unary_union([g.buffer(2e-3, join_style=2) for g in shapes]) \
+        .buffer(-2e-3, join_style=2)
+    n = 0
+    for k, poly in enumerate(_polys(whole)):
+        pc.items.append({
+            "kind": "fill", "key": f"{PREFIX}solid:{k}",
+            "poly": list(poly.exterior.coords),
+            "holes": [list(r.coords) for r in poly.interiors],
+            "color": pc.style["colors"]["cut_fill"], "opacity": 1.0})
+        n += 1
+    edge = whole.boundary
+    near = [g.buffer(0.05) for g in plain if not g.is_empty]
+    if near:
+        edge = edge.difference(unary_union(near))
+    for j, (a, b) in enumerate(_segments(edge)):
+        pc.line(f"{PREFIX}edge:{j}", a, b, "cut")
+    return n
+
+
+def plain_shapes(walls: list, P) -> list:
+    """The plain walls' plan shapes, on paper."""
+    from shapely.geometry import Polygon
+    ids = {w["id"] for w in _layered(walls)}
+    out = []
+    for wid, pcs in W.plan(walls).items():
+        if wid in ids:
+            continue
+        for pc in pcs:
+            g = Polygon([P(q) for q in pc["outer"]],
+                        [[P(q) for q in h] for h in pc.get("holes") or []])
+            out.append(g if g.is_valid else g.buffer(0))
+    return out
+
+
 def _layered(walls: list) -> list:
     return [w for w in walls if len(W.layers_of(w)) > 1]
 

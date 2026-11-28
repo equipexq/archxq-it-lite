@@ -38,6 +38,38 @@ def _pro_mark(element: str | None) -> str:
     return "   · PRO" if edition.lite() and is_pro(element) else ""
 
 
+def _refgen_action(menu, owner, element: str):
+    """The menu's «Reference Generator (IMG · PDF)…»: a row in a square
+    outline — clicked, the menu closes and the window opens."""
+    from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget, QWidgetAction
+
+    from .refgenui import MENU_TEXT
+    act = QWidgetAction(menu)
+    box = QWidget()
+    lay = QVBoxLayout(box)
+    lay.setContentsMargins(4, 3, 4, 3)
+    b = QPushButton(tr(MENU_TEXT) + _pro_mark(element))
+    b.setObjectName("axq_refgen")
+    b.setCursor(Qt.PointingHandCursor)
+    b.setToolTip(tr("Make a clean plan of the levels — walls, openings, "
+                    "dimensions, your colour — as a PDF or an image, to "
+                    "use as a reference"))
+    b.setStyleSheet(
+        "QPushButton#axq_refgen { color: #e8eaed; background: transparent;"
+        " border: 1px solid #2f7df6; border-radius: 0px;"
+        " padding: 5px 18px; text-align: left; }"
+        "QPushButton#axq_refgen:hover { background: rgba(47, 111, 179, 170);"
+        " color: white; }")
+
+    def go() -> None:
+        menu.close()
+        owner.io_action("refgen")
+    b.clicked.connect(go)
+    lay.addWidget(b)
+    act.setDefaultWidget(box)
+    return act
+
+
 class Hub(QFrame):
     GAP = 4
     GRACE_MS = 280
@@ -115,13 +147,20 @@ class Hub(QFrame):
         for key, text, el in (("import_dxf", "Import DXF → walls…",
                                "wall_import"),
                               ("ref", "Image or PDF on this level…",
-                               "reference"), (None, None, None),
+                               "reference"), ("refgen", None, "export"),
+                              (None, None, None),
                               ("pdf", "Export sheets to PDF…", "export"),
                               ("dxf", "Export drawings to DXF…", "export"),
                               ("quantities", "Export quantities (CSV)…",
                                "export")):
             if key is None:
                 menu.addSeparator()
+                continue
+            if key == "refgen":
+                # the Reference Generator (PLANO_PLANTA_LIMPA.md): a tool of
+                # its own, by the import it feeds — set apart by a SQUARE
+                # outline (his call, 26/11: not rounded, not documentation)
+                menu.addAction(_refgen_action(menu, owner, el))
                 continue
             menu.addAction(text + _pro_mark(el)).triggered.connect(
                 lambda _=False, k=key: owner.io_action(k))

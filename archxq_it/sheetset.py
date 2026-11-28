@@ -316,6 +316,16 @@ def dig_signature(doc: dict, sheet: dict) -> str:
                 for d in PS.digs_here(doc, lid)}
         parts = sorted(json.dumps(_r([d["corners"], d.get("bottom")]))
                        for d in digs.values())
+        # …and the stairs that come up to its floor, from a level under it
+        # (stairplan.py: their «DESCE» and their walking line)
+        try:
+            from . import model
+            from . import stairplan as SP
+            parts += sorted(json.dumps(_r(q), sort_keys=True) for q in
+                            SP.coming_up(doc, model.elevations,
+                                         sheet["levels"]))
+        except ImportError:                  # (the Lite)
+            pass
     else:
         parts = []
     return hashlib.blake2b(json.dumps(parts).encode(),

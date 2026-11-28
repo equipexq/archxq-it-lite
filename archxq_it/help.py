@@ -169,6 +169,27 @@ HELP: dict[str, tuple[str, str]] = {
         "line. Select it: grips on its axis (moving one frees it from the "
         "plot). Double-click: its window — its <b>Road surface</b> level "
         "and its three materials (asphalt, curb, pavers)."),
+    "paving": (
+        "Surroundings — paving",
+        "<b>Paving</b> on the plot's ground (Pro): a <b>path</b>, a "
+        "<b>sidewalk round the house</b>, a <b>deck</b>, gravel, a parking, "
+        "a <b>flower bed</b> — each with its own texture, following the "
+        "slope exactly (it is part of the ground, never a piece laid on "
+        "it).<br><br>"
+        "<b>The library</b>: the card is what it is made of; <b>How</b>: a "
+        "<b>shape</b> (rectangle, from its centre, rotated, point by point, "
+        "circle), a <b>Path</b> (its axis point after point, as walls — "
+        "<b>Enter</b> ends it, <b>C</b> closes it into a ring; its "
+        "<b>Width</b>) or <b>Around the house</b> (one click on the house: "
+        "a sidewalk all round its ground floor's walls, as wide as the "
+        "library says — it follows them when they move).<br>"
+        "<b>Height</b>: 0 flush with the ground, + raised (a deck comes "
+        "15 cm up), − sunken (a bed).<br><br>"
+        "Where pavings overlap, the <b>last one drawn</b> lies on top; an "
+        "excavation opens through them; on a fill a paving follows its "
+        "top. Select one: grips on its corners (a path: on its axis). "
+        "Double-click: its window — card, height, width, live; its "
+        "material (top and edges)."),
     "guard": (
         "Low walls & guards",
         "A <b>low wall</b>, a <b>low wall with a railing</b> over it, "
@@ -282,7 +303,8 @@ HELP: dict[str, tuple[str, str]] = {
         "none: 1:100 — measure it). Its <b>lines</b> come with it: their "
         "ends pull the cursor, the wall tool traces between a wall's two "
         "lines, and <b>Walls from DXF ▸ Make</b> raises the walls from "
-        "them. Its line weights are its «layers» — the thickest pen is "
+        "them; the lines of a wall's layers, inside it, are left out. An "
+        "image has no lines to follow. Its line weights are its «layers» — the thickest pen is "
         "taken as the walls'.<br><br>"
         "The <b>level's window</b> has a <b>References</b> tab (the pencil "
         "icon in the bar opens it there): every reference of the level, "
@@ -458,7 +480,8 @@ HELP: dict[str, tuple[str, str]] = {
         "their trash DELETES the type (asked first; its walls keep the "
         "layers). <b>+ New type</b>, or a <b>double-click</b> on one of "
         "them, opens its window: the name, the layers and its section, "
-        "large."
+        "large — and «Material»: what each layer is made of; every wall of "
+        "the type wears it."
         "<br><br>With elements <b>selected</b>, "
         "their type is marked: click another card or chip and they change "
         "(one Ctrl+Z). The options bar shows their sizes too — change "

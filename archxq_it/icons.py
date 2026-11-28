@@ -764,6 +764,63 @@ def _bend_side(p) -> None:
     p.drawLine(QPointF(37, 15), QPointF(32, 10))
 
 
+def _pave_path(p) -> None:
+    """A garden path: a band bending round a corner, its pavers' joints
+    across it — «Paving ▸ Path» (26/11/2026)."""
+    path = QPainterPath(QPointF(14, 60))
+    path.lineTo(QPointF(14, 34))
+    path.quadTo(QPointF(14, 18), QPointF(30, 18))
+    path.lineTo(QPointF(60, 18))
+    p.setBrush(Qt.NoBrush)
+    pen = _pen(ACCENT, 16)
+    pen.setCapStyle(Qt.FlatCap)
+    p.setPen(pen)                                    # the band
+    p.drawPath(path)
+    p.setPen(_pen(QColor("#2b2f36"), 2.2))           # its joints
+    for a, b in (((6, 50), (22, 50)), ((6, 40), (22, 40)),
+                 ((38, 10), (38, 26)), ((50, 10), (50, 26))):
+        p.drawLine(QPointF(*a), QPointF(*b))
+    p.setPen(_pen(INK, 2.2, dash=True))              # its axis, as drawn
+    p.drawPath(path)
+
+
+def _pave_around(p) -> None:
+    """A house seen from above, a sidewalk all round it — «Paving ▸ Around
+    the house» (26/11/2026)."""
+    p.setPen(Qt.NoPen)
+    p.setBrush(ACCENT)                               # the sidewalk
+    p.drawRect(QRectF(6, 6, 52, 52))
+    p.setBrush(QColor("#2b2f36"))                    # the house
+    p.drawRect(QRectF(17, 17, 30, 30))
+    p.setPen(_pen(INK, 4))                           # its walls
+    p.setBrush(Qt.NoBrush)
+    p.drawRect(QRectF(18, 18, 28, 28))
+    p.setPen(_pen(INK, 2.5))
+    p.drawLine(QPointF(32, 18), QPointF(32, 34))     # a room inside
+    p.setPen(_pen(QColor("#2b2f36"), 1.8))           # the slabs' joints
+    for x in (17, 32, 47):
+        p.drawLine(QPointF(x, 7), QPointF(x, 15))
+        p.drawLine(QPointF(x, 49), QPointF(x, 57))
+    for y in (17, 32, 47):
+        p.drawLine(QPointF(7, y), QPointF(15, y))
+        p.drawLine(QPointF(49, y), QPointF(57, y))
+
+
+def _paving(p) -> None:
+    """Pavers laid in rows, each row set off — the «Paving» element."""
+    p.save()
+    p.setClipRect(QRectF(6, 8, 52, 48))
+    p.setPen(_pen(QColor("#2b2f36"), 2))
+    for row in range(3):
+        y = 8 + row * 16
+        off = -8 if row % 2 else 0
+        for col in range(5):
+            x = 6 + off + col * 16
+            p.setBrush(INK if (row + col) % 3 == 0 else ACCENT)
+            p.drawRect(QRectF(x, y, 16, 16))
+    p.restore()
+
+
 def _block(p) -> None:
     """A box in perspective, its top orange — the «Block» element."""
     from PySide6.QtGui import QPolygonF
@@ -784,6 +841,8 @@ _CUSTOM = {"help": _help, "guides": _guides, "guard": _guard,
            "round_corner": _round_corner, "bend_side": _bend_side,
            "align": _align, "block": _block,
            "surroundings": _surroundings,
+           "pave_path": _pave_path, "pave_around": _pave_around,
+           "paving": _paving,
            "glazing": _glazing, "survey": _survey, "add_point": _add_point, "fit": _fit,
            "excavate": _excavate, "eye": _eye, "eye_off": _eye_off,
            "eye_part": _eye_part,

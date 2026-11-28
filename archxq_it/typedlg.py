@@ -59,9 +59,18 @@ class TypeDialog(QDialog):
 
     def __init__(self, kind: str, ty: dict | None, layers: list | None,
                  n: int = 0, from_sel: bool = False, frame=None,
-                 parent=None) -> None:
+                 parent=None, doc: dict | None = None,
+                 look: dict | None = None) -> None:
+        """``doc`` (a wall type): the project — its «Material» tab picks
+        the TYPE's look (``look``: what it wears now; 25/11/2026)."""
         super().__init__(parent)
         self.kind = kind
+        self.doc = doc
+        self.ty_id = ty["id"] if ty is not None else None
+        self.look = dict(look or {})
+        self.picked: dict = {}           # part → ref: picked in «Material»
+        self.mat = None                  # (its tab, made when shown)
+        self._mat_sig = None
         self.LW = ElementDialog.LW if kind == "slab" else WallDialog.LW
         self.editing = ty is not None
         src = ty["layers"] if ty is not None else layers
@@ -74,7 +83,10 @@ class TypeDialog(QDialog):
             (tr("Slab type «{n}»", n=ty["name"]) if kind == "slab"
              else tr("Wall type «{n}»", n=ty["name"])) if self.editing else
             tr("New slab type") if kind == "slab" else tr("New wall type"))
-        self.setMinimumWidth(660)
+        # (its Material tab: as wide as a wall's — the gallery's sources
+        # cut at 660)
+        self.setMinimumWidth(840 if kind == "wall" and doc is not None
+                             else 660)
         L.dress(self)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 10, 14, 12)
@@ -138,10 +150,14 @@ class TypeDialog(QDialog):
                 ty.get("frame") if ty is not None else frame,
                 lambda: self._build_rows())
             left.addWidget(self.frame_box)
+        mats = kind == "wall" and doc is not None
         left.addWidget(L.hint(
             tr("Top first: the finished floor. The core carries; each "
                "finish's material: the slab's window, «Material».")
             if kind == "slab" else
+            tr("Outside at the top, inside at the bottom. The core is the "
+               "structure; what each layer is made of: the «Material» tab "
+               "— every wall of the type wears it.") if mats else
             tr("Outside at the top, inside at the bottom. The core is the "
                "structure; each finish's material: the wall's window, "
                "«Material».")))
@@ -156,7 +172,24 @@ class TypeDialog(QDialog):
         right.addWidget(self.cut)
         right.addStretch(1)
         body.addLayout(right)
-        lay.addLayout(body, 1)
+        self.tabs = None
+        if mats:
+            # its layers / what they are made of (25/11/2026, his ask: the
+            # type's materials in its own window — a wall drawn only to be
+            # painted, then deleted, took the look away)
+            self.tabs = L.Tabs()
+            lay.addWidget(self.tabs.bar)
+            page = QWidget()
+            page.setLayout(body)
+            self.tabs.addTab(page, tr("Layers"), "build")
+            self._mat_page = QWidget()
+            self._mat_box = QVBoxLayout(self._mat_page)
+            self._mat_box.setContentsMargins(0, 4, 0, 0)
+            self.tabs.addTab(self._mat_page, tr("Material"), "material")
+            self.tabs.currentChanged.connect(self._mat_shown)
+            lay.addWidget(self.tabs.stack, 1)
+        else:
+            lay.addLayout(body, 1)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         L.ok_button(bb)
         bb.button(QDialogButtonBox.Ok).setText(
@@ -182,6 +215,59 @@ class TypeDialog(QDialog):
         self.cut.set(layers=[dict(la) for la in self.layers],
                      frame=self.frame_box.value() if self.frame_box
                      else None)
+
+    # the «Material» tab (a wall type) -----------------------------------------------
+    def _mat_sig_now(self):
+        """What the tab's parts are made from: the layers' ids, names,
+        roles; the frame."""
+        return (tuple((la.get("id"), la.get("name"), la.get("role"))
+                      for la in self.layers),
+                repr(self.frame_box.value() if self.frame_box else None))
+
+    def _mat_keep(self) -> None:
+        """What the tab shown picked, kept (it is made again when the
+        layers change)."""
+        t = self.mat
+        if t is not None:
+            for p, _l in t.parts:
+                if t.now.get(p) != t.start.get(p):
+                    self.picked[p] = t.now.get(p)
+
+    def _mat_shown(self, i: int) -> None:
+        """The tab in front: made (again) for the layers as they are now —
+        what was picked stays on the parts still there."""
+        if self.tabs is None or self.tabs.stack.widget(i) is not \
+                self._mat_page:
+            return
+        sig = self._mat_sig_now()
+        if self.mat is not None and sig == self._mat_sig:
+            return
+        from . import materials as M
+        self._mat_keep()
+        if self.mat is not None:
+            self.mat.widget.setParent(None)
+            self.mat.widget.deleteLater()
+        d = M.type_doc(self.doc, self.ty_id, self.layers,
+                       self.frame_box.value() if self.frame_box else None,
+                       self.f_name.text().strip())
+        d = M.with_type_look(d, self.ty_id or M.NEW_TYPE, self.look)
+        t = M.MaterialTab("wall", M.TYPE_WALL, d, for_type=True)
+        for p, _l in t.parts:
+            if p in self.picked:
+                t.now[p] = self.picked[p]
+        t._show()
+        self._mat_box.addWidget(t.widget, 1)
+        self.mat, self._mat_sig = t, sig
+
+    def picked_look(self) -> tuple[dict, list]:
+        """(the type's look as saved, the parts picked here)."""
+        from . import materials as M
+        self._mat_keep()
+        ty = {"layers": self.layers,
+              "frame": self.frame_box.value() if self.frame_box else None}
+        ok = M.type_parts(ty)
+        picked = {p: r for p, r in self.picked.items() if p in ok}
+        return M.type_look(self.look, picked, ty), sorted(picked)
 
     # ---------------------------------------------------------------------------------
     def _ok(self) -> None:

@@ -1315,6 +1315,10 @@ def make(doc: dict, elevations, sheet: dict, style: dict,
         WS.paint(pc, WS.plan_parts(doc, lid, walls, openings, P, z0,
                                    info[lid]["under"], z0 + cut,
                                    n <= FR.SYMBOL_SCALE))
+    else:
+        WS.paint_solid(pc, WS.plan_parts(doc, lid, walls, openings, P, z0,
+                                         info[lid]["under"], z0 + cut,
+                                         False), WS.plain_shapes(walls, P))
 
     # --- rooms: fill, name, area, level ------------------------------------------
     rooms = spaces.of_level(doc, lid) if show.get("rooms", True) else []
@@ -1407,6 +1411,14 @@ def make(doc: dict, elevations, sheet: dict, style: dict,
                          follow=True)
         except Exception:  # noqa: BLE001 — the plan without it
             pass
+
+    # --- stairs and ramps: the break line, what is over the cut dashed, the
+    # way up (what is under the cut is the host's: docs.layer_filter)
+    try:
+        from . import stairplan as SP
+        SP.paint(pc, doc, elevations, lid, z0, z0 + cut, P, U, Wd)
+    except ImportError:                      # (the Lite)
+        pass
 
     # --- doors' leaves and swings (the cut draws the jambs) ----------------------
     byid = {w["id"]: w for w in walls}

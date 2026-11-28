@@ -123,19 +123,60 @@ def levels_info(doc: dict, elevations) -> dict:
     return out
 
 
-def ground_under(doc: dict, info: dict, lid: str, p) -> float | None:
+PIT_EDGE = 0.002        # m — this near an excavation's side = on it
+
+
+def _on_side(p, poly) -> bool:
+    """``p`` lies ON a side of ``poly`` (a hair off counts)."""
+    n = len(poly)
+    for i in range(n):
+        (ax, ay), (bx, by) = poly[i][:2], poly[(i + 1) % n][:2]
+        dx, dy = bx - ax, by - ay
+        L2 = dx * dx + dy * dy
+        if L2 < 1e-12:
+            continue
+        t = max(0.0, min(1.0, ((p[0] - ax) * dx + (p[1] - ay) * dy) / L2))
+        if math.hypot(p[0] - ax - t * dx, p[1] - ay - t * dy) <= PIT_EDGE:
+            return True
+    return False
+
+
+def footing_ground(doc: dict, info: dict, lid: str, f: dict) -> float | None:
+    """``ground_under`` a FOOTING. One whose line is an excavation's very
+    side is in the excavation, whichever side it is (support #120,
+    25/11/2026: a strip drawn round a pit had two of its sides in it and
+    the other two 1.5 m up, out of the ground). A strip all along in a pit
+    whose floor slopes: the lowest of it — level, never out of the floor."""
+    if f.get("kind") != "strip":
+        return ground_under(doc, info, lid, (float(f["x"]), float(f["y"])),
+                            edge=True)
+    a, b = f["a"], f["b"]
+    mid = ground_under(doc, info, lid,
+                       ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), edge=True)
+    if mid is None or f.get("m"):
+        return mid
+    gs = [ground_under(doc, info, lid, (a[0] + (b[0] - a[0]) * k / 8,
+                                        a[1] + (b[1] - a[1]) * k / 8),
+                       edge=True) for k in range(9)]
+    return mid if any(g is None for g in gs) else min(gs)
+
+
+def ground_under(doc: dict, info: dict, lid: str, p,
+                 edge: bool = False) -> float | None:
     """The excavation's floor under a point of level ``lid``, when it lies
     BELOW that level's floor and no other floor comes between — the
     lowest basement sitting in a pit 30 cm deeper than its floor. Its
     columns and footings reach down to that ground instead of hanging in
     the air (his ask, 2026-10-06: «Base −0.30, Height 6.30» by hand was
-    confusing). None = nothing to reach for."""
+    confusing). None = nothing to reach for. ``edge``: a point ON a pit's
+    side is in it (a footing's)."""
     from . import plotgeo
     from . import terrain as T
     z0 = info[lid]["z0"]
     low = None
     for d in doc.get("digs") or []:
-        if T.is_fill(d) or not plotgeo.inside_polygon(p, d["corners"]):
+        if T.is_fill(d) or not (plotgeo.inside_polygon(p, d["corners"])
+                                or edge and _on_side(p, d["corners"])):
             continue
         z = T.bottom_at(d, doc, p)
         low = z if low is None else min(low, z)
@@ -162,12 +203,8 @@ def deepest_below(doc: dict, elevations) -> float | None:
         li = info[lid]
         z = None
         if e["type"] == "footing":
-            if e.get("kind") == "strip":
-                p = ((e["a"][0] + e["b"][0]) / 2, (e["a"][1] + e["b"][1]) / 2)
-            else:
-                p = (float(e["x"]), float(e["y"]))
             top = li["z0"] - li["slab"]
-            g = ground_under(doc, info, lid, p)
+            g = footing_ground(doc, info, lid, e)
             top = top if g is None else min(top, g)
             if e.get("zt") is not None:     # under a row's grade beam
                 top = li["z0"] + float(e["zt"])
@@ -1380,6 +1417,87 @@ def push_inside(outline, pits, along=None) -> tuple:
     return dx, dy
 
 
+def strip_aligned(pts, closed: bool, w: float, pits,
+                  how: str = "inside") -> list:
+    """A drawn strip's line ``pts`` as the bar's Inside / Outside stands it
+    (support #120, 25/11/2026; the footing row's rule of 07/11: by itself
+    it is never pushed off its own line — «centre»): every stretch along an
+    excavation's side that the strip would cross (its middle on the side,
+    or less than half its width off it) moved inside the pit (outside it),
+    its face flush with the side. Its corners meet again. The other
+    stretches, and off a pit: as drawn."""
+    pts = [[float(p[0]), float(p[1])] for p in pts]
+    if len(pts) < 2 or not pits or w <= 0 or how not in ("inside",
+                                                         "outside"):
+        return pts
+    h = w / 2
+    to = h if how == "inside" else -h
+    closed = bool(closed) and len(pts) > 2
+    n = len(pts)
+    segs = [(pts[i], pts[(i + 1) % n]) for i in range(n if closed else n - 1)]
+
+    def side_of(a, b):
+        """The line it goes on, inside the pit (a point, its direction) —
+        or None: not along a pit's side."""
+        L = math.dist(a, b)
+        if L < 1e-6:
+            return None
+        for poly in pits:
+            m = len(poly)
+            area = sum(poly[i][0] * poly[(i + 1) % m][1]
+                       - poly[(i + 1) % m][0] * poly[i][1] for i in range(m))
+            sgn = 1.0 if area > 0 else -1.0
+            for i in range(m):
+                p, q = poly[i], poly[(i + 1) % m]
+                side = math.dist(p, q)
+                if side < 1e-6:
+                    continue
+                u = ((q[0] - p[0]) / side, (q[1] - p[1]) / side)
+                ni = (-u[1] * sgn, u[0] * sgn)           # into the pit
+                sa, sb = ((e[0] - p[0]) * ni[0] + (e[1] - p[1]) * ni[1]
+                          for e in (a, b))
+                if min(sa, sb) < -h - 1e-4 or max(sa, sb) > h + 1e-4 \
+                        or abs(sa - sb) > 0.02 * L:
+                    continue            # off the side, or running away
+                ta, tb = ((e[0] - p[0]) * u[0] + (e[1] - p[1]) * u[1]
+                          for e in (a, b))
+                if min(max(ta, tb), side) - max(min(ta, tb), 0.0) < 0.5 * L:
+                    continue                     # beside this side, not on it
+                return (p[0] + ni[0] * to, p[1] + ni[1] * to), u
+        return None
+    got = [side_of(a, b) for a, b in segs]
+    if not any(got):
+        return pts
+
+    def line(k):
+        a, b = segs[k]
+        if got[k] is not None:
+            return got[k]
+        L = math.dist(a, b) or 1.0
+        return (a[0], a[1]), ((b[0] - a[0]) / L, (b[1] - a[1]) / L)
+    out = []
+    for i, p in enumerate(pts):
+        k1 = i - 1 if i else (len(segs) - 1 if closed else None)
+        k2 = i if i < len(segs) else None
+        ks = [k for k in (k1, k2) if k is not None]
+        if not any(got[k] is not None for k in ks):
+            out.append(p)
+            continue
+        if len(ks) == 2:
+            (o1, u1), (o2, u2) = line(ks[0]), line(ks[1])
+            den = u1[0] * u2[1] - u1[1] * u2[0]
+            if abs(den) > 0.05:                  # the corner meets again
+                t = ((o2[0] - o1[0]) * u2[1] - (o2[1] - o1[1]) * u2[0]) / den
+                out.append([o1[0] + u1[0] * t, o1[1] + u1[1] * t])
+                continue
+        k = next(k for k in ks if got[k] is not None)
+        # (a free end: as far along the side as it was drawn)
+        o, u = got[k]
+        t = (p[0] - o[0]) * u[0] + (p[1] - o[1]) * u[1]
+        out.append([o[0] + u[0] * t, o[1] + u[1] * t])
+    return [[round(x, 4), round(y, 4)] for x, y in out]
+
+
 ROW_GAP = 8.5           # m — columns further apart are not one row
 
 
@@ -1700,26 +1818,41 @@ def opening_loops(ops: list[dict], z0: float, b: float, top: float,
 
 
 def _shape_faces(piece: dict, seg, shape: tuple, split_c=None,
-                 joint_c=None) -> list:
+                 joint_c=None, wrap: bool = False) -> list:
     """One plan piece of a shaped wall as its closed solid
     (profilecut.wall_faces) — the marks the rest reads kept (``reveal``,
-    ``joint``, ``curve``: an arc's strips drawn smooth)."""
+    ``joint``, ``curve``: an arc's strips drawn smooth). ``wrap``: its
+    cut's edges marked too (``"wrap"`` — layered_faces dresses them)."""
     from . import profilecut as PC
     outline, span, holes, arcs = shape
     got = PC.wall_faces(piece["outer"], seg.p0, seg.u, outline, span, holes,
                         arcs, split_c=split_c, joint_c=joint_c)
     # («curve» k: the arc's index — 0 too; compat reads it as a flag)
+    zs = [z for _s, z in outline]
     return [dict({k: v for k, v in f.items() if k not in ("part", "hole")},
-                 **({"curve": True} if "curve" in f else {}))
+                 **({"curve": True} if "curve" in f else {}),
+                 **({"wrap": True} if wrap and f["part"] == "edge"
+                    and not _lid(f, min(zs), max(zs)) else {}))
             for f in got]
 
 
+def _lid(f: dict, lo: float, hi: float) -> bool:
+    """A level face at a shape's foot or at its full height (not a step of
+    its curve): the wall's foot, the top under its slab."""
+    if "curve" in f:
+        return False
+    zs = [p[2] for p in f["loop"]]
+    return max(zs) - min(zs) < 1e-6 and (abs(zs[0] - lo) < 1e-5
+                                         or abs(zs[0] - hi) < 1e-5)
+
+
 def _profile_parts(w: dict, prof: dict, pieces, openings: list, z0: float,
-                  drop: float, runs=(), extra=()):
+                  drop: float, runs=(), extra=(), wrap: bool = True):
     """wall_parts for a wall with a shape: its shape from clear end to
     clear end, each end's slice carried on over its corner (no step);
     its openings cut out; its layers as ever. No corner caps (the corner
-    keeps its mitre) and no top cut (the shape is its top)."""
+    keeps its mitre) and no top cut (the shape is its top). ``wrap``: the
+    shape is the user's — the finish goes round its cut (layered_faces)."""
     from . import wallshape as WS
     seg = W.centre(w)
     span = W.clear_span(w, pieces)
@@ -1738,7 +1871,7 @@ def _profile_parts(w: dict, prof: dict, pieces, openings: list, z0: float,
              + _corner_loops(extra, z0, b, top), arcs)
     if len(W.layers_of(w)) > 1:
         faces = layered_faces(w, pieces, seg, ops, z0, b, top, drop > 0,
-                              shape=shape)
+                              shape=shape, wrap=wrap)
     else:
         faces = [f for pc in pieces for f in _shape_faces(pc, seg, shape)]
     hid = LV.indexes(W.layers_of(w), w.get("_hide"))
@@ -5556,6 +5689,7 @@ def wall_parts(w: dict, pieces, openings: list, z0: float, under: float,
     if not pieces:
         return None
     caps = list(caps or ())
+    shaped = False
     # a CORNER window in it (cornerwin.py — marked by ``build``): built as a
     # shaped wall is, its hole on through its end (the corner piece cut,
     # as a «C» of the Shape tab); the window, if it is this wall's, in L
@@ -5566,7 +5700,7 @@ def wall_parts(w: dict, pieces, openings: list, z0: float, under: float,
         prof = _corner_rect(w, pieces, z0, under)
         got = None if prof is None else _profile_parts(
             w, prof, pieces, [o for o in openings if not o.get("_corner")],
-            z0, drop, runs, extra=holes)
+            z0, drop, runs, extra=holes, wrap=bool(w.get("profile")))
         if got is not None:
             from . import cornerwin as CW
             from . import wallshape as WS
@@ -5590,6 +5724,7 @@ def wall_parts(w: dict, pieces, openings: list, z0: float, under: float,
             w = {k: v for k, v in w.items() if k != "profile"}
             if top is not None:
                 w["top"] = top
+                shaped = w.get("clad") and len(W.layers_of(w)) > 1
         elif prof is not None:
             return _profile_parts(w, prof, pieces, openings, z0, drop, runs)
         else:
@@ -5688,6 +5823,8 @@ def wall_parts(w: dict, pieces, openings: list, z0: float, under: float,
             layer_color if len(W.layers_of(w)) > 1 else None)
     if W.top_of(w) is not None:         # its own top: cut under it
         faces = W.topped(faces, w, z0)
+        if shaped and FR.frame_of(w) is None:
+            faces = _wrapped_top(faces)
     if caps and seg.kind == "line":
         faces = CC.joined(faces, caps)
     hid = LV.indexes(W.layers_of(w), w.get("_hide"))
@@ -5716,7 +5853,8 @@ def layer_of_color(color) -> int | None:
 
 
 def layered_faces(w: dict, pieces, seg, ops, z0: float, b: float,
-                  top: float, dropped: bool, shape=None) -> list:
+                  top: float, dropped: bool, shape=None,
+                  wrap: bool = True) -> list:
     """A wall with layers: each layer its own solid (cut by the openings
     like the whole wall), coloured as its layer (``layer_color``). Where
     two layers meet ONE face stays — the inner layer's: the cuts and the
@@ -5728,6 +5866,13 @@ def layered_faces(w: dict, pieces, seg, ops, z0: float, b: float,
     every window): outside the frame the outer layer's, inside it the
     inner one's; the layer the frame goes through is cut at it. The lines
     between them in the reveal are hidden (seams.reveal_edges).
+
+    Its ENDS and its shape's CUT (a notch, a «C», a step: ``wrap``) wear
+    the OUTER finish across the whole thickness (2026-11-24, his house in
+    Twinmotion: a stripe per layer at every free end and cut edge) — no
+    frame there to change it at, as a corner cap's end (corner_caps). Its
+    foot and its top at full height keep a colour per layer. A framed
+    wall's ends are its studs: as they were.
 
     A LIGHT-FRAMED core (framing.py, 2026-11-02): its studs, plates,
     headers and the insulation between — none of its faces against a
@@ -5773,7 +5918,7 @@ def layered_faces(w: dict, pieces, seg, ops, z0: float, b: float,
                 continue
             if shape is not None:           # a SHAPED wall (F2): its shape
                 raw = _shape_faces(part, seg, shape, split_c=0.0,
-                                   joint_c=W.shared_edge(w, i))
+                                   joint_c=W.shared_edge(w, i), wrap=wrap)
             elif ops and seg.kind == "line":
                 raw = wall_with_openings(part, seg, ops, z0, b, top, dropped,
                                          split_c=0.0,
@@ -5784,12 +5929,144 @@ def layered_faces(w: dict, pieces, seg, ops, z0: float, b: float,
             if edge is not None and not (framed and i + 1 == core) \
                     and i + 1 not in hid:           # (…unless it is hidden)
                 raw = [f for f in raw if not _on_offset(f, seg, edge)]
+            mine = W.shared_edge(w, i)
+            if mine is not None and not framed and 0 not in hid:
+                # (the ends as a corner cap's: their lines hidden alone)
+                rims = [(a, q) for f in raw
+                        if isinstance(f, dict) and f.get("wrap")
+                        for a, q in _edges(f)
+                        if all(abs(seg.project((p[0], p[1]))[1] - mine)
+                               < 1e-5 for p in (a, q))]
+                raw = [g for f in raw for g in (
+                    _joint_back(f, rims) if rims and _on_offset(f, seg, mine)
+                    else [f])]
             for f in raw:
                 side = f.get("reveal") if isinstance(f, dict) else None
+                if not framed and _goes_round(f, seg):
+                    side = outer                # the finish goes round it
+                    f = dict(f if isinstance(f, dict)
+                             else {"loop": f, "holes": []}, wrapped=True)
                 j = i if side is None else (0 if side == outer else last)
                 if j in hid:
                     j = i
+                if isinstance(f, dict) and "wrap" in f:
+                    f = {k: v for k, v in f.items() if k != "wrap"}
                 out += _faces([f], layer_color(j))
+    return out
+
+
+def _edges(face) -> list:
+    loop = face["loop"] if isinstance(face, dict) else face
+    return list(zip(loop, list(loop[1:]) + [loop[0]]))
+
+
+def _goes_round(face, seg) -> bool:
+    """A face the outer finish goes round: an end, a shape's cut (an
+    opening's reveal has its own rule)."""
+    if isinstance(face, dict):
+        if face.get("reveal"):
+            return False
+        if face.get("wrap"):
+            return True
+    return _is_end(face, seg)
+
+
+def _joint_back(face, rims: list) -> list:
+    """A layer joint's face kept JOINT_GAP back from the edges where the
+    finish goes round (``rims``: its shape's cut's) — seen edge-on there
+    it drew a thin line of the core's colour (as at an opening: 2026-11-01)
+    — its edges along them listed hidden (``"joint"``)."""
+    from shapely.geometry import LineString, Point, Polygon
+    from shapely.geometry.polygon import orient
+    from shapely.ops import unary_union
+    rec = dict(face) if isinstance(face, dict) else {"loop": face,
+                                                     "holes": []}
+    loop = rec["loop"]
+    o = loop[0]
+    far = max(loop, key=lambda p: math.hypot(p[0] - o[0], p[1] - o[1]))
+    n = math.hypot(far[0] - o[0], far[1] - o[1])
+    if n < 1e-6:
+        return [face]
+    d = ((far[0] - o[0]) / n, (far[1] - o[1]) / n)
+
+    def flat(p):
+        return ((p[0] - o[0]) * d[0] + (p[1] - o[1]) * d[1], p[2])
+
+    def up(q):
+        return (o[0] + d[0] * q[0], o[1] + d[1] * q[0], q[1])
+    poly = Polygon([flat(p) for p in loop],
+                   [[flat(p) for p in h] for h in rec.get("holes") or ()])
+    if not poly.is_valid:
+        return [face]
+    # (the rims on THIS face's plane: a curved wall's other facets' aside)
+    mine = [LineString([flat(a), flat(q)]) for a, q in rims
+            if all(math.hypot(up(flat(p))[0] - p[0], up(flat(p))[1] - p[1])
+                   < 1e-5 for p in (a, q)) and math.dist(a, q) > 1e-6]
+    mine = [x for x in mine if x.distance(poly) < 1e-6]
+    if not mine:
+        return [face]
+    sign = 1.0 if poly.exterior.is_ccw else -1.0
+    wide = unary_union([x.buffer(JOINT_GAP, cap_style=3, join_style=2)
+                        for x in mine])
+    out = []
+    for g in W._polys(poly.difference(wide)):
+        g = orient(g, sign)
+        rings = [list(g.exterior.coords)] + [list(r.coords)
+                                             for r in g.interiors]
+        hide = [(up(a), up(q)) for r in rings for a, q in zip(r, r[1:])
+                if wide.boundary.distance(Point(
+                    (a[0] + q[0]) / 2, (a[1] + q[1]) / 2)) < 1e-6]
+        out.append(dict(rec, loop=[up(q) for q in rings[0][:-1]],
+                        holes=[[up(q) for q in r[:-1]] for r in rings[1:]],
+                        joint=list(rec.get("joint") or []) + hide))
+    return out
+
+
+def _is_end(face, seg) -> bool:
+    """An upright face ACROSS the wall (a free end, a mitre): its corners
+    at different offsets from the centre."""
+    loop = face["loop"] if isinstance(face, dict) else face
+    zs = [p[2] for p in loop]
+    if max(zs) - min(zs) < 1e-6:                # its foot, its top
+        return False
+    if len({(round(p[0], 5), round(p[1], 5)) for p in loop}) > 2:
+        return False                            # not upright, or a long one
+    off = [seg.project((p[0], p[1]))[1] for p in loop]
+    return max(off) - min(off) > 1e-4
+
+
+def old_ends(doc: dict, elevations, have: set, done: set) -> set:
+    """The walls standing in the scene (``have``) built before the finish
+    went round their ends and cuts (2026-11-24; ``done``: the ones built
+    since) — a file of an older version."""
+    from . import framing as FR
+    ask = {w["id"] for w in doc.get("walls") or ()
+           if w["id"] in have and w["id"] not in done and not w.get("cw")
+           and len(W.layers_of(w)) > 1 and FR.frame_of(w) is None
+           and not W.is_closed(w)}
+    if not ask:
+        return ask
+    return {e["id"] for e in build(doc, elevations, only=ask)
+            if e["kind"] == "wall" and e["id"] in ask
+            and any(isinstance(f, dict) and f.get("wrapped")
+                    for f in e["faces"])}
+
+
+def _wrapped_top(faces: list) -> list:
+    """A clad wall with layers cut under its SHAPE (a top of the Shape
+    tab's): the cut's faces — every one facing up but the flat top at full
+    height — in the outer finish too (``layered_faces``)."""
+    hi = max((p[2] for f in faces if isinstance(f, dict)
+              for p in f["loop"]), default=0.0)
+    out = []
+    for f in faces:
+        i = layer_of_color(f.get("color")) if isinstance(f, dict) else None
+        if i:
+            pl = W._plane_of(f["loop"])
+            if pl is not None and pl[0][2] > 1e-4 and not all(
+                    abs(p[2] - hi) < 1e-5 for p in f["loop"]):
+                f = dict(f, color=layer_color(0), wrapped=True)
+        out.append(f)
     return out
 
 
@@ -5976,6 +6253,7 @@ def walls_live(doc: dict, elevations, wall_ids, openings: list,
                                        W.corners(mine)[1] if any(
                                            o.get("corner") for o in openings)
                                        else [])
+        lv_ops = _aired(lv_ops, mine, plans)
         for w in mine:
             if w["id"] in want:
                 if w["id"] in fix:
@@ -6033,6 +6311,31 @@ def _corners_marked(openings: list, mine: list, found: list) -> tuple:
     if not got:
         return openings, {}
     return [got.get(o["id"], o) for o in openings], holes
+
+
+def _aired(openings: list, mine: list, plans: dict) -> list:
+    """The openings of these walls with their OUTSIDE read off the level
+    (trim.aired) — the others, and one with nothing to turn: as they are."""
+    from . import trim as TR
+    return TR.aired(openings, mine, plans)
+
+
+def old_sills(doc: dict, have: set, done: set) -> set:
+    """The doors and windows standing in the scene (``have``) whose stone
+    sill / trim was built on the wall's outside before it went to the OPEN
+    AIR's face (24/11/2026; ``done``: the ones built since)."""
+    out = set()
+    for lv in doc.get("levels") or ():
+        mine = [w for w in doc.get("walls") or () if w["level"] == lv["id"]]
+        ids = {w["id"] for w in mine}
+        ops = [o for o in doc.get("openings") or () if o["wall"] in ids
+               and o["id"] in have and o["id"] not in done
+               and (o.get("sill_k") == "stone"
+                    or o.get("trim", "none") == "out")]
+        if ops:
+            out |= {o["id"] for o in _aired(ops, mine, W.plan(mine))
+                    if o.get("_turned")}
+    return out
 
 
 def frame_marks(doc: dict, lid: str, mine: list, plans: dict) -> dict:
@@ -6159,6 +6462,7 @@ def build(doc: dict, elevations, only: set | None = None) -> list[dict]:
         # its CORNER windows (cornerwin.py): turning where they can — each
         # of the two walls marked with the hole it gets
         lv_ops, turn = _corners_marked(openings, mine, found)
+        lv_ops = _aired(lv_ops, mine, plans)
         # (T / beam studs, 4a — only when one of its framed walls is built:
         # a guard / a glass grid dragged builds none of them)
         fix = frame_marks(doc, lid, mine, plans) if any(
@@ -6184,7 +6488,8 @@ def build(doc: dict, elevations, only: set | None = None) -> list[dict]:
             for o, parts in ops:
                 out.append({"kind": "opening", "id": o["id"],
                             "name": o["name"], "level": lid,
-                            "okind": o["kind"], "faces": parts})
+                            "okind": o["kind"], "faces": parts,
+                            **({"turned": 1} if o.get("_turned") else {})})
             out.append({"kind": "wall", "id": w["id"], "name": w["name"],
                         "level": lid, "faces": faces})
         els = [e for e in struct if e["level"] == lid and why_not(e) is None]
@@ -6315,19 +6620,19 @@ def build(doc: dict, elevations, only: set | None = None) -> list[dict]:
         ftop = z0 - li["slab"]
         pads = [e for e in els if e["type"] == "footing"
                 and e.get("kind") == "pad" and not skip(e)]
-        def foot_top(p, f=None):
+        def foot_top(f):
             """In a pit deeper than the floor: its top on the pit's floor
             (which is DRAWN 1 cm lower — terrain.PIT_DRAW_DROP — so the two
             never share a plane). A row's footing under its grade beam
             (colrows, PLANO D): its own top, ``zt`` over the floor."""
-            if f is not None and f.get("zt") is not None:
+            if f.get("zt") is not None:
                 return z0 + float(f["zt"])
-            g = ground_under(doc, info, lid, p)
+            g = footing_ground(doc, info, lid, f)
             return ftop if g is None else min(ftop, g)
 
         for f in pads:
             piece = {"outer": _ccw(pad_outline(f)), "holes": []}
-            t = foot_top((float(f["x"]), float(f["y"])), f)
+            t = foot_top(f)
             out.append(_el(f, lid, W.solid(piece, t - float(f["d"]), t)))
         strips = [e for e in els if e["type"] == "footing"
                   and e.get("kind") == "strip"]
@@ -6337,8 +6642,7 @@ def build(doc: dict, elevations, only: set | None = None) -> list[dict]:
                 continue
             # 1 mm under the pads' top: where a strip runs into a pad the
             # two tops would share one plane (and flicker)
-            a, b = f["a"], f["b"]
-            t = foot_top(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), f)
+            t = foot_top(f)
             out.append(_el(f, lid, [pc_f for pc in splans.get(f["id"], ())
                                     for pc_f in W.solid(
                                         pc, t - float(f["d"]),
@@ -6726,6 +7030,182 @@ def cut_opening(slabs: list[dict], hole, prefer=()) -> tuple:
                   for x, y in list(r.coords)[:-1]] for r in rest.interiors]
         return s, outer, holes, None
     return None, None, None, why
+
+
+def same_place(a: dict, b: dict) -> bool:
+    """Two slabs of a level at the same height (one within the other's
+    thickness) — side by side or over each other."""
+    if a.get("level") != b.get("level"):
+        return False
+    ta, tb = float(a.get("offset", 0.0)), float(b.get("offset", 0.0))
+    lo = max(ta - float(a.get("t", 0.2)), tb - float(b.get("t", 0.2)))
+    return min(ta, tb) - lo > 0.01
+
+
+def slab_twins(slabs: list[dict], slab: dict, hole, picked: bool) -> list:
+    """The OTHER slabs standing in the same place as ``slab`` where an
+    opening is cut (``hole``): two slabs over each other, one shows as
+    one — the opening cut in one of them left its lines on the other, no
+    opening (his house, 24/11/2026). One wholly inside the opening stays
+    (a plate set in it). ``picked``: a slab chosen by hand — only those
+    that cover most of it."""
+    from shapely.geometry import Polygon
+
+    def solid(s):
+        p = Polygon(s["corners"], [list(o) for o in s.get("holes") or []])
+        return p if p.is_valid else p.buffer(0)
+    h = Polygon(hole)
+    if not h.is_valid:
+        h = h.buffer(0)
+    out = []
+    try:
+        mine = solid(slab)
+    except Exception:  # noqa: BLE001
+        return out
+    for s in slabs:
+        if s.get("id") == slab.get("id") or not same_place(s, slab):
+            continue
+        try:
+            p = solid(s)
+            if p.intersection(mine).intersection(h).area < 0.01 \
+                    or p.difference(h).area < 0.01:
+                continue
+            if picked and p.intersection(mine).area < 0.5 * mine.area:
+                continue
+        except Exception:  # noqa: BLE001 — a broken outline: not this one
+            continue
+        out.append(s)
+    return out
+
+
+#: m — two slabs this near in height (their tops) are one over the other
+DOUBLE_Z = 0.02
+#: m — half the strip two slabs side by side may share (a wall's thickness)
+DOUBLE_EDGE = 0.20
+
+
+def slab_doubled(a: dict, b: dict) -> bool:
+    """Slab ``a`` lies over slab ``b``: the same level and height, sharing
+    more than the strip under a wall (or half of the smaller one). Its
+    openings are not it — a plate set in one is no double. A block is none
+    (a solid, put anywhere)."""
+    if a.get("level") != b.get("level") or a.get("block") or b.get("block") \
+            or bool(a.get("ceiling")) != bool(b.get("ceiling")) \
+            or abs(slab_top(a) - slab_top(b)) > DOUBLE_Z:
+        return False
+    from shapely.geometry import Polygon
+    try:
+        pa, pb = (Polygon(s["corners"], [list(h) for h in
+                                         s.get("holes") or []]).buffer(0)
+                  for s in (a, b))
+        both = pa.intersection(pb)
+        least = min(pa.area, pb.area)
+        return both.area > 0.01 and (
+            both.area >= 0.5 * least
+            or not both.buffer(-DOUBLE_EDGE, join_style=2).is_empty)
+    except Exception:  # noqa: BLE001 — a broken outline: not judged
+        return False
+
+
+def doubles_of(slab: dict, slabs: list) -> list:
+    """The slabs there (``slabs``) the new ``slab`` would lie over — an
+    excavation's automatic one gives way to one drawn over it (autoslabs)."""
+    from . import autoslabs
+    return [s for s in slabs if s.get("type") == "slab"
+            and s.get("id") != slab.get("id", "") and slab_doubled(slab, s)
+            and not (autoslabs.key_of(s)
+                     and autoslabs._covered(s["corners"], [slab]))]
+
+
+#: what moves a slab: its opening closed, its name, its look are not it
+SLAB_PLACE = ("corners", "offset", "ch", "t", "base", "level")
+
+
+def no_doubles(before: dict, doc: dict) -> tuple:
+    """(``doc`` without the slabs put over another one, [(its name, the
+    other's name, whether it went back)]) — his rule, 24/11/2026: «there is a slab already, I made
+    another: it has to block and warn». One made (drawn, copied in the host)
+    is left out; one moved / dragged there goes back. Doubles that were
+    there stay; levels / walls that change (a level repeated): not judged."""
+    if before.get("levels") != doc.get("levels") \
+            or before.get("walls") != doc.get("walls"):
+        return doc, []
+    was = {s["id"]: s for s in before.get("structure") or ()
+           if s.get("type") == "slab" and s.get("id")}
+    slabs = [s for s in doc.get("structure") or ()
+             if s.get("type") == "slab"]
+    moved = [s for s in slabs if s.get("id") not in was
+             or any(s.get(k) != was[s["id"]].get(k) for k in SLAB_PLACE)]
+    if not moved:
+        return doc, []
+    out, gone, back = [], set(), {}
+    for s in reversed(moved):                # (two at once: the first stays)
+        old = was.get(s.get("id"))
+        rest = [x for x in slabs if x is not s and id(x) not in gone]
+        hit = next((x for x in doubles_of(s, rest)
+                    if old is None or was.get(x.get("id")) is None
+                    or not slab_doubled(old, was[x["id"]])), None)
+        if hit is None:
+            continue
+        out.append((s.get("name") or "", hit.get("name") or "",
+                    old is not None))
+        gone.add(id(s))
+        if old is not None:
+            back[id(s)] = old
+    if not gone:
+        return doc, []
+    return dict(doc, structure=[
+        back.get(id(s), s) for s in doc["structure"]
+        if id(s) not in gone or id(s) in back]), out[::-1]
+
+
+def twin_openings(before: dict, doc: dict) -> dict:
+    """An opening CLOSED or MOVED in a slab, closed / moved in the slabs
+    in the same place that had the very same one (``slab_twins``)."""
+    from . import curved as CV
+    old = {s.get("id"): s for s in before.get("structure") or ()
+           if s.get("type") == "slab" and s.get("holes")}
+    if not old:
+        return doc
+    new = {s.get("id"): s for s in doc.get("structure") or ()
+           if s.get("type") == "slab"}
+    todo: dict = {}
+    for sid, o in old.items():
+        n = new.get(sid)
+        if n is None or n.get("holes") == o["holes"]:
+            continue
+        now = n.get("holes") or []
+        gone = [h for h in o["holes"]
+                if not any(CV.same_loop(h, k) for k in now)]
+        came = [j for j, k in enumerate(now)
+                if not any(CV.same_loop(h, k) for h in o["holes"])]
+        if len(gone) != 1 or len(came) > 1 \
+                or (len(came) == 1) != (len(now) == len(o["holes"])):
+            continue
+        for tid, t in new.items():
+            if tid == sid or tid not in old or tid in todo \
+                    or t.get("holes") != old[tid]["holes"] \
+                    or not same_place(t, n):
+                continue
+            hit = [j for j, h in enumerate(t["holes"])
+                   if CV.same_loop(h, gone[0], 2e-3)]
+            if len(hit) != 1:
+                continue
+            j = hit[0]
+            hc = list(t.get("hole_curves") or [])
+            hc += [None] * (len(t["holes"]) - len(hc))
+            hs = [list(h) for h in t["holes"]]
+            if came:
+                hs[j] = [list(p) for p in now[came[0]]]
+                ncv = n.get("hole_curves") or []
+                hc[j] = ncv[came[0]] if came[0] < len(ncv) else None
+            else:
+                del hs[j], hc[j]
+            todo[tid] = CV._tidy_holes(dict(t, holes=hs), hc)
+    if not todo:
+        return doc
+    return dict(doc, structure=[todo.get(s.get("id"), s)
+                                for s in doc["structure"]])
 
 
 def beam_own(e: dict) -> bool:

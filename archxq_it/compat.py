@@ -1056,25 +1056,21 @@ def _soften_flat_seams(mesh, smooth=(), curved=()) -> None:
 
 
 def terrain_groups(viewport) -> list:
-    """Every group the terrain is made of (the plot, the pits)."""
+    """Every group the terrain is made of (the plot, the pits, the
+    pavings)."""
     return [g for g in viewport.scene.groups
-            if kind_of(g) in ("plot", "dig", "fill")
+            if kind_of(g) in ("plot", "dig", "fill", "paving")
             or getattr(g, "name", "") == PLOT_NAME]
 
 
-def commit_terrain(viewport, key: str, doc: dict, z0: float,
-                   color, building=None) -> dict:
-    """Rebuild the whole terrain from ``doc`` (its plot and excavations)
-    and store ``doc`` — ONE undo step. Returns the stored doc (with the
-    new groups' uids). ``building(doc)`` → a ``building_swap`` command,
-    run in the same step (slabs that follow an excavation)."""
-    from core.history import Command, CompoundCommand, SetPluginDataCommand
-    from . import terrain
+PAVE_COLOR = (0.72, 0.72, 0.70)     # a paving before its material is on
 
-    ensure_layers(viewport, [TERRAIN_LAYER])
-    doc = dict(doc)
+
+def _terrain_made(viewport, doc: dict, z0: float, color) -> tuple:
+    """(the new groups, {element id: its group's uid}, the build) of the
+    terrain as ``doc`` says — each painted."""
+    from . import materials, terrain
     built = terrain.build(doc, z0, earcut, arrangement)
-    from . import materials
     plot_g = _mesh_group(PLOT_NAME, built["plot"]["faces"],
                          built["plot"]["soft"], color, "plot")
     materials.paint(viewport.scene, plot_g, "plot", "plot", doc)
@@ -1089,12 +1085,70 @@ def commit_terrain(viewport, key: str, doc: dict, z0: float,
                         d["id"], doc)
         new.append(g)
         uids[d["id"]] = g.uid
+    # the pavings (paving.py): a group each — one hidden under another
+    # paving everywhere has no faces, and no group
+    for pv, faces in built.get("paves") or ():
+        if not faces:
+            continue
+        g = _mesh_group(pv["name"], faces,
+                        (built.get("pave_soft") or {}).get(pv["id"], ()),
+                        PAVE_COLOR, "paving", id=pv["id"])
+        materials.paint(viewport.scene, g, "paving", pv["id"], doc)
+        new.append(g)
+        uids[pv["id"]] = g.uid
+    return new, uids, built
+
+
+def terrain_live(viewport, doc: dict, z0: float, color, keep: dict) -> None:
+    """The terrain SHOWN as ``doc`` says — no undo step, nothing stored (a
+    paving's window, a grip dragged): each terrain group's mesh swapped,
+    the one as built kept in ``keep`` {group: mesh} to put back. A paving
+    with no group yet is not shown."""
+    try:
+        new, _u, _b = _terrain_made(viewport, doc, z0, color)
+    except Exception:  # noqa: BLE001 — as built, then
+        import traceback
+        traceback.print_exc()
+        return
+    by = {}
+    for g in new:
+        r = _rec(g)
+        by[(kind_of(g), r.get("id"))] = g
+    for g in terrain_groups(viewport):
+        r = _rec(g)
+        k = kind_of(g) or "plot"
+        m = by.get((k, r.get("id")))
+        keep.setdefault(g, g.mesh)
+        if m is not None:
+            g.mesh = m.mesh
+        elif k in ("paving", "dig", "fill"):
+            from core.mesh import Mesh
+            g.mesh = Mesh()                  # (covered by another now)
+
+
+def commit_terrain(viewport, key: str, doc: dict, z0: float,
+                   color, building=None) -> dict:
+    """Rebuild the whole terrain from ``doc`` (its plot and excavations)
+    and store ``doc`` — ONE undo step. Returns the stored doc (with the
+    new groups' uids). ``building(doc)`` → a ``building_swap`` command,
+    run in the same step (slabs that follow an excavation)."""
+    from core.history import Command, CompoundCommand, SetPluginDataCommand
+    from . import terrain
+
+    ensure_layers(viewport, [TERRAIN_LAYER])
+    doc = dict(doc)
+    new, uids, built = _terrain_made(viewport, doc, z0, color)
+    plot_g = new[0]
     doc["plot"] = dict(doc["plot"], uid=plot_g.uid)
     if doc.get("digs") is not None:
         # every one KEPT — one that can't be built now (outside the plot,
         # its slopes past it) waits, with no group, until it fits again
         doc["digs"] = [dict(d, uid=uids.get(d["id"], ""))
                        for d in doc["digs"]]
+    if doc.get("pavings"):
+        # (kept too: one off the plot now waits, with no group)
+        doc["pavings"] = [dict(p, uid=uids.get(p["id"], ""))
+                          for p in doc["pavings"]]
     p = doc["plot"]
     if not (doc.get("view") or {}).get("folds", True):
         show_folds(viewport, plot_g, p["corners"], p["breaks"], False)
@@ -1286,6 +1340,30 @@ def wall_groups(viewport, level_id: str | None = None,
         if level_id is None or _rec(g).get("level") == level_id:
             out.append(g)
     return out
+
+
+def ends_dressed(viewport) -> tuple:
+    """(the walls that have their group, the ones of them built with the
+    finish round their ends — ``building_swap``'s mark)."""
+    have, done = set(), set()
+    for g in wall_groups(viewport):
+        rec = _rec(g)
+        have.add(rec.get("id"))
+        if rec.get("ends"):
+            done.add(rec.get("id"))
+    return have, done
+
+
+def sills_turned(viewport) -> tuple:
+    """(the openings that have their group, the ones of them built with
+    their outside read off the level — ``building_swap``'s mark)."""
+    have, done = set(), set()
+    for g in wall_groups(viewport, None, ("opening",)):
+        rec = _rec(g)
+        have.add(rec.get("id"))
+        if rec.get("turned"):
+            done.add(rec.get("id"))
+    return have, done
 
 
 def built_ids(viewport) -> set:
@@ -1823,8 +1901,17 @@ def building_swap(viewport, doc: dict, elevations, level_layer_of,
         hide = joints.get(i, ())
         sig = build_sig(e, layers.get(e["level"]), look_of(e), k, hide)
         same = have.get(sig)
+        ends = e["kind"] == "wall" and any(
+            isinstance(f, dict) and f.get("wrapped") for f in e["faces"])
         if same:
-            kept.add(id(same.pop()))          # unchanged: left in place
+            g = same.pop()
+            kept.add(id(g))                   # unchanged: left in place
+            if ends and not _rec(g).get("ends"):   # (it is so already)
+                g.ext = dict(g.ext or {}, **{EXT_KEY: dict(_rec(g),
+                                                           ends=1)})
+            if e.get("turned") and not _rec(g).get("turned"):
+                g.ext = dict(g.ext or {}, **{EXT_KEY: dict(_rec(g),
+                                                           turned=1)})
             continue
         g = Group(mesh_of(e["faces"], hide), name=e["name"])
         if e["kind"] != "shaped":
@@ -1839,6 +1926,10 @@ def building_swap(viewport, doc: dict, elevations, level_layer_of,
             extra["okind"] = e["okind"]
         if e.get("floor"):               # a room's floor on a layered slab
             extra["floor"] = e["floor"]
+        if ends:                         # the finish round its ends
+            extra["ends"] = 1
+        if e.get("turned"):              # its outside read off the level
+            extra["turned"] = 1
         if e.get("cat"):                 # a piece adopted (shaped.py)
             extra["cat"] = e["cat"]
         # (its build's fingerprint: kept in its tag — saved with the file)
