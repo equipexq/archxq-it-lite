@@ -22,12 +22,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .i18n import tr
+from .i18n import N_, tr
 from .phases import ELEMENTS, MENU, PHASES, TOOLS
 from .style import CSS
 
 MARK = {"done": "✔", "current": "●", "open": "○", "locked": "○"}
 SITE = "https://www.xq.com.br/archxq-it"   # ArchXQ IT's page (beta)
+#: the Reference Generator's row — here, not imported from refgenui: the
+#: Lite ships without refgen / refgenui (Pro code, his call 28/11/2026) and
+#: still shows the row with its «· PRO»
+REFGEN_TEXT = N_("Reference Generator (IMG · PDF)…")
 
 
 def _pro_mark(element: str | None) -> str:
@@ -43,12 +47,11 @@ def _refgen_action(menu, owner, element: str):
     outline — clicked, the menu closes and the window opens."""
     from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget, QWidgetAction
 
-    from .refgenui import MENU_TEXT
     act = QWidgetAction(menu)
     box = QWidget()
     lay = QVBoxLayout(box)
     lay.setContentsMargins(4, 3, 4, 3)
-    b = QPushButton(tr(MENU_TEXT) + _pro_mark(element))
+    b = QPushButton(tr(REFGEN_TEXT) + _pro_mark(element))
     b.setObjectName("axq_refgen")
     b.setCursor(Qt.PointingHandCursor)
     b.setToolTip(tr("Make a clean plan of the levels — walls, openings, "

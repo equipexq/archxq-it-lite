@@ -1,5 +1,11 @@
 # Changelog — ArchXQ IT Lite
 
+## 0.16.1
+
+**The floor goes on under the doors.** A fix for projects with slabs made in the Pro: on a slab with layers, each room's floor now runs on under its doors, with the room's own material, instead of stopping at the wall's face. Tested with IngeTrazo 0.6.4.1. Your projects open as before.
+
+- **FIX: the floor runs on under the doors.** On a slab with layers (made in the Pro — the Lite builds it as the file has it), the floor's finishes are laid room by room between the walls, and they stopped at the wall's face under a door too: the doorway showed a strip of the wall, 1 cm under the floor, instead of the floor. Now each room's floor goes on under its doors, as far as the wall's middle; the wall under the door gives way down to the slab's core. Windows, outside doors (on their sill, 1 cm under the floor) and plain slabs are as before.
+
 ## 0.16.0
 
 **Walls and columns line up by the same rules, a wall type's materials in its own window, and «Base» in the walls' bar.** One engine now places walls and columns: the nearest of the corners, faces, centre lines, the ghost level, the guides and the red / green lines wins, and the mark by the cursor says what it caught. With it, the finish that goes round a layered wall's ends, walls drawn over a picture filled blue, and fixes. Tested with IngeTrazo 0.6.3.3. Your projects open as before.

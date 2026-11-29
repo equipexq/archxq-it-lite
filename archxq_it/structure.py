@@ -1798,6 +1798,8 @@ def opening_loops(ops: list[dict], z0: float, b: float, top: float,
             if dropped and float(o.get("sill", 0.0)) <= 0:
                 # (a sunken floor's: from there, W.SUNK)
                 zs = max(b, z0 + float(o.get("sill", 0.0)) - 0.01)
+                if dropped == CORE:      # (on a layered slab's core: #122)
+                    zs = b
             zt = min(top, z0 + float(o.get("sill", 0.0)) + float(o["h"]))
             arc = door_arch(o, z0, top)
             if arc is not None:
@@ -1867,10 +1869,10 @@ def _profile_parts(w: dict, prof: dict, pieces, openings: list, z0: float,
     ops += ramp_voids(w, pieces, runs, z0, b, top)
     outline, arcs = WS.outline(prof, zf, b)
     # (``extra``: a corner window's holes — on through the wall's end)
-    shape = (outline, span, opening_loops(ops, z0, b, top, drop > 0)
+    shape = (outline, span, opening_loops(ops, z0, b, top, _dropped(w, drop))
              + _corner_loops(extra, z0, b, top), arcs)
     if len(W.layers_of(w)) > 1:
-        faces = layered_faces(w, pieces, seg, ops, z0, b, top, drop > 0,
+        faces = layered_faces(w, pieces, seg, ops, z0, b, top, _dropped(w, drop),
                               shape=shape, wrap=wrap)
     else:
         faces = [f for pc in pieces for f in _shape_faces(pc, seg, shape)]
@@ -2049,6 +2051,11 @@ def wall_with_openings(piece: dict, seg, ops: list[dict], z0: float,
         # Drazen #105, W.SUNK)
         if dropped and float(o.get("sill", 0.0)) <= 0:
             zs = max(b, z0 + float(o.get("sill", 0.0)) - 0.01)
+            if dropped == CORE:
+                # a wall on a layered slab's CORE (Irwan #122, 28/11/2026):
+                # down to its foot — the floor's finishes run on under the
+                # door (``doorways``), never the wall's 1 cm strip there
+                zs = b
         zt = min(top, z0 + float(o.get("sill", 0.0)) + float(o["h"]))
         arc = door_arch(o, z0, top)
         if arc is not None:
@@ -5013,6 +5020,104 @@ class Drops(dict):
 #: down past them to the core): never two faces in one plane
 FLOOR_GAP = 0.001
 
+#: the ``dropped`` of a wall standing on a layered slab's CORE (its id in
+#: ``Drops.core``, marked ``_core`` by ``build``): its doors cut down to its
+#: foot, the floor's finishes run on under them (Irwan #122, 28/11/2026)
+CORE = "core"
+
+
+def _dropped(w: dict, drop: float):
+    """How a wall's doors meet its floor: False (on it), True (down through
+    its slab: 1 cm under the floor) or ``CORE`` (to its foot)."""
+    if drop <= 0:
+        return False
+    return CORE if w.get("_core") else True
+
+
+def doorways(mine: list, plans: dict, ops: list, core) -> list:
+    """[(its plan, the wall's thickness)] — the door holes of the walls on
+    a layered slab's core (``core``: their ids), down to the floor: where
+    the floor's finishes run on under the door (Irwan #122, 28/11/2026).
+    Between its jambs (``FLOOR_GAP`` in), through the wall and
+    ``2 × FLOOR_GAP`` past its faces (the finishes' gap off them closed:
+    one floor from the room into the doorway)."""
+    if not core or not ops:
+        return []
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    from . import shapes as SH
+    out = []
+    for w in mine:
+        if w["id"] not in core or W.opening_lift(w) > 1e-9:
+            continue
+        mine_ops = [o for o in ops if o.get("wall") == w["id"]
+                    and not o.get("_corner")
+                    and float(o.get("sill", 0.0)) <= 1e-9
+                    and SH.shape_of(o) not in ("circle", "oval")]
+        if not mine_ops:
+            continue
+        try:
+            body = unary_union([Polygon(pc["outer"], pc.get("holes") or [])
+                                .buffer(0) for pc in plans.get(w["id"], ())])
+        except Exception:  # noqa: BLE001 — that wall's doors as before
+            continue
+        if body.is_empty:
+            continue
+        seg = W.centre(w)
+        t = float(w.get("t", 0.2))
+        reach = t / 2 + 0.05
+        for o in mine_ops:
+            if seg.L <= 1e-9:
+                continue
+            s0 = float(o["pos"]) - float(o["w"]) / 2 + FLOOR_GAP
+            s1 = float(o["pos"]) + float(o["w"]) / 2 - FLOOR_GAP
+            if s1 - s0 < 0.05:
+                continue
+            n = 1 if seg.kind == "line" else 12
+            sub = seg.sub(max(s0 / seg.L, 0.0), min(s1 / seg.L, 1.0))
+            left = sub.offset(reach)
+            right = sub.offset(-reach)
+            pts = [left.at(i / n) for i in range(n + 1)] \
+                + [right.at(1 - i / n) for i in range(n + 1)]
+            try:
+                box = Polygon(pts).buffer(0)
+                d = box.intersection(body.buffer(2 * FLOOR_GAP,
+                                                 join_style=2))
+            except Exception:  # noqa: BLE001
+                continue
+            if d.area > 1e-4:
+                out.append((d, t))
+    return out
+
+
+def rooms_through(rooms: list, ways: list) -> list:
+    """Each room with its doorways' halves on its side (up to the wall's
+    centre line, ``FLOOR_GAP / 2`` short of it): its floor runs on under
+    its doors (Irwan #122)."""
+    if not rooms or not ways:
+        return rooms
+    out = []
+    for r in rooms:
+        p = r["poly"]
+        add = []
+        for d, t in ways:
+            try:
+                near = p.buffer(t / 2 - FLOOR_GAP / 2, join_style=2)
+                h = d.intersection(near)
+            except Exception:  # noqa: BLE001
+                continue
+            if h.area > 1e-4:
+                add.append(h)
+        if add:
+            from shapely.ops import unary_union
+            try:
+                q = unary_union([p] + add).buffer(0)
+                r = dict(r, poly=q)
+            except Exception:  # noqa: BLE001 — that room as before
+                pass
+        out.append(r)
+    return out
+
 
 def level_rooms(doc: dict, lid: str) -> list:
     """The level's rooms (``spaces.of_level``) — none when they can't be
@@ -5802,11 +5907,11 @@ def wall_parts(w: dict, pieces, openings: list, z0: float, under: float,
             pieces, relief = CL.parts(w, pieces, seg, ops, z0, b, top)
     if len(W.layers_of(w)) > 1 or FR.frame_of(w) is not None:
         # its LAYERS (0.15.0) — or a LIGHT-FRAMED core (framing.py)
-        faces = layered_faces(w, pieces, seg, ops, z0, b, top, drop > 0)
+        faces = layered_faces(w, pieces, seg, ops, z0, b, top, _dropped(w, drop))
     elif ops:
         faces = [f for pc in pieces
                  for f in wall_with_openings(pc, seg, ops, z0, b, top,
-                                             drop > 0)]
+                                             _dropped(w, drop))]
     else:
         faces = [f for pc in pieces for f in W.solid(pc, b, top)]
     if relief:
@@ -6261,6 +6366,8 @@ def walls_live(doc: dict, elevations, wall_ids, openings: list,
                 w = _grid_marked(doc, w, lid, li["z0"], li, grid_ctx, info)
                 if w["id"] in turn:
                     w = dict(w, _corner_holes=turn[w["id"]])
+                if w["id"] in getattr(drops, "core", ()):
+                    w = dict(w, _core=1)     # (its doors to its foot: #122)
                 # (its layers hidden in the 3D — layerview.py)
                 out[w["id"]] = wall_parts(LV.mark(doc, "wall", w),
                                           plans.get(w["id"]), lv_ops,
@@ -6477,6 +6584,8 @@ def build(doc: dict, elevations, only: set | None = None) -> list[dict]:
             w = _grid_marked(doc, w, lid, z0, li, grid_ctx, info)
             if w["id"] in turn:
                 w = dict(w, _corner_holes=turn[w["id"]])
+            if w["id"] in getattr(drops, "core", ()):
+                w = dict(w, _core=1)     # (its doors to its foot: #122)
             # (its layers hidden in the 3D: the eye — layerview.py)
             made = wall_parts(LV.mark(doc, "wall", w), plans.get(w["id"]),
                               lv_ops, z0, under,
@@ -6590,6 +6699,19 @@ def build(doc: dict, elevations, only: set | None = None) -> list[dict]:
                 if wallfoot is None:
                     wallfoot = walls_footprint(plans)
                     rooms = level_rooms(doc, lid)
+                    # its DOORS (Irwan #122, 28/11/2026): the floor's
+                    # finishes run on under them, each room's to the
+                    # wall's centre line
+                    ways = doorways(mine, plans, lv_ops,
+                                    getattr(drops, "core", ()))
+                    if ways and wallfoot is not None:
+                        from shapely.ops import unary_union
+                        try:
+                            wallfoot = wallfoot.difference(
+                                unary_union([d for d, _t in ways]))
+                            rooms = rooms_through(rooms, ways)
+                        except Exception:  # noqa: BLE001 — as before
+                            pass
                 # its JOISTS inside the outside walls that go down through
                 # it (PLANO_PISOS_BARROTES D5 — the rim at their inner face)
                 rimcut = _outside_cut(mine, plans, drops) \
