@@ -18,7 +18,7 @@ import json
 NAMES = ("wall_opts", "col_opts", "beam_opts", "slab_opts", "foot_opts",
          "guard_opts", "street_opts", "glazing_opts", "roof_opts",
          "bstair_opts", "bramp_opts", "op_opts", "profile_opts", "copy_opts",
-         "paving_opts")
+         "paving_opts", "pattern_opts")
 #: keys never kept (the document's own — an object copied along a path,
 #: taken from the model: «src»)
 DROP = frozenset({"wtype", "stype", "src"})

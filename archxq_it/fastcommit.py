@@ -87,3 +87,34 @@ def struct_only(old: dict, new: dict):
                 or (t == "profile" and lv in lids):
             out.add(e["id"])
     return out
+
+
+def pattern_only(old: dict, new: dict):
+    """The ids to build again (a set) when the ONLY change is the pattern
+    of some walls (29/11/2026: a card picked in the Patterns library made
+    the whole building again — ~3.5 s on the corporate one, for one wall)
+    — else None. Those walls' LEVELS: their walls all, with their doors
+    and windows (a wall's joints are drawn from its neighbours' faces,
+    one level at a time — as ``struct_only`` does for a grid wall); a
+    pattern is built with its wall (its group carries the wall's id)."""
+    keys = (set(old) | set(new)) - {"built", "walls"}
+    if any(not same(old.get(k), new.get(k)) for k in keys):
+        return None
+    wa, wb = old.get("walls") or [], new.get("walls") or []
+    ids = [w.get("id") for w in wb]
+    if None in ids or [w.get("id") for w in wa] != ids:
+        return None
+    changed = set()
+    for a, b in zip(wa, wb):
+        if same(a, b):
+            continue
+        if not same({k: v for k, v in a.items() if k != "pattern"},
+                    {k: v for k, v in b.items() if k != "pattern"}):
+            return None
+        changed.add(b["id"])
+    if not changed:
+        return None
+    lids = {w.get("level") for w in wb if w["id"] in changed}
+    redo = {w["id"] for w in wb if w.get("level") in lids}
+    return redo | {o.get("id") for o in new.get("openings") or []
+                   if o.get("wall") in redo}

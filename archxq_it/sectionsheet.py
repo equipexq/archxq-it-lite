@@ -175,6 +175,10 @@ def clip(poly: list, q, n) -> list:
     return out
 
 
+#: the ground under a raised floor (#32 — plansheet's: one rule)
+raised_ground = PS.raised_ground
+
+
 def stops(doc: dict, elevations) -> list[tuple]:
     """The heights a section measures, from the bottom: [(z, level id or
     None, name)] — every level's floor, the top of the last one (the roof
@@ -574,6 +578,11 @@ def make(doc: dict, elevations, sheet: dict, style: dict,
     # --- level marks, both sides (or the left) --------------------------------------
     marks = show.get("sec_marks", "both")
     sts = stops(doc, elevations)
+    # (#32) a RAISED floor: the ground under it marked too («GROUND −0,50»)
+    # and measured to the floor — last, so the levels' marks keep their keys
+    gz = raised_ground(doc, ground)
+    if gz is not None:
+        sts = list(sts) + [(gz, "ground", W_.get("ground", "GROUND"))]
     roofed = any(s.get("type") == "roof" for s in doc.get("structure") or [])
     mm_l = DS.text(style, "level")
     for i, (z, lid, name) in enumerate(sts):
@@ -668,7 +677,10 @@ def make(doc: dict, elevations, sheet: dict, style: dict,
             # under the ground floor's ±0,00 when the terrain is drawn (the
             # earth below it is blank — its outline further down crossed
             # the rows); without it, under the lowest point
-            zb_ = max(ground, G["box"]["z0"]) if sheet.get("terrain", True) \
+            # (#32: a raised floor's — under the ground, below its
+            # foundation walls' faces)
+            zb_ = max(ground if gz is None else min(ground, gz),
+                      G["box"]["z0"]) if sheet.get("terrain", True) \
                 else G["box"]["z0"]
             yb = Y(zb_)
             rows = [(1, list(zip(stops_w, stops_w[1:]))),
@@ -689,7 +701,8 @@ def make(doc: dict, elevations, sheet: dict, style: dict,
 
     # --- the ground line (the terrain off: the ground floor's ±0,00) -------------------
     if not sheet.get("terrain", True):
-        y = Y(ground)
+        # (#32: a raised floor's at the ground under it, not at its ±0,00)
+        y = Y(ground if gz is None else gz)
         pc.line("ground", (xl - 8.0, y), (xr + 8.0, y), pens["cut"],
                 follow=True)
 

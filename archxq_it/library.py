@@ -118,6 +118,30 @@ def _shop(o) -> bool:
 #: the open grids (glazing.OPEN_KINDS — no Qt import here)
 GRID_OPEN = ("square", "diamond", "lattice", "vslats", "hslats", "bars")
 
+#: a RAISED FLOOR's cards (#32, Sept — 01/12/2026, Pro): (key, the ground
+#: floor's finished floor over the HIGHEST ground under its outside walls,
+#: label, tip) — the Footing's library; the foundation walls go down to the
+#: ground by themselves (raised.py)
+RAISED_CARDS = (
+    ("0", 0.0, "On the ground",
+     "The ground floor on the ground, as a house always was: no foundation "
+     "walls"),
+    ("15", 0.15, "15 cm",
+     "The ground floor 15 cm over the ground — a step at the door; the "
+     "foundation walls go down to the ground by themselves"),
+    ("30", 0.30, "30 cm",
+     "The ground floor 30 cm over the ground (two steps) — the foundation "
+     "walls go down to the ground by themselves"),
+    ("45", 0.45, "45 cm",
+     "The ground floor 45 cm over the ground — the foundation walls go down "
+     "to the ground by themselves"),
+    ("60", 0.60, "60 cm",
+     "The ground floor 60 cm over the ground (room under it for the pipes) "
+     "— the foundation walls go down to the ground by themselves"),
+    ("90", 0.90, "90 cm",
+     "The ground floor 90 cm over the ground (a porch with steps) — the "
+     "foundation walls go down to the ground by themselves"))
+
 
 def _grid_open_kind(o) -> str:
     """An open grid's kind ("" for a glass one)."""
@@ -142,6 +166,33 @@ def _opens_sides(o) -> bool:
 def _plain_door(o) -> bool:
     """A door with leaves of its own — not a shopfront, not a garage door."""
     return not _shop(o) and not _garage(o)
+
+
+def _sided(o) -> bool:
+    """A door that takes SIDELIGHTS (#31, openfinish.sided)."""
+    from .openfinish import sided
+    return _plain_door(o) and sided(o)
+
+
+def _has_sides(o) -> bool:
+    return _sided(o) and o.get("side", "none") != "none"
+
+
+def _panels_shown(o) -> int:
+    """A «Panels» leaf's count while unset: 2 rows, 2 columns over 0.70
+    of leaf (openfinish.leaf)."""
+    from .openfinish import side_room
+    w = _num(o.get("w")) - 0.10 - sum(side_room(dict(o, kind="door"), 0.05))
+    if int(o.get("leaves", 1) or 1) == 2:
+        w /= 2
+    return 4 if w > 0.70 else 2
+
+
+def _num(v) -> float:
+    try:
+        return float(v or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 #: the plain walls' cards (PLANO_PAREDE_CAIXILHO.md, Part 1 — his ask,
@@ -186,6 +237,18 @@ GRID_CARDS = (
      "A glass partition indoors, with its glass door and a light over it"),
     ("vent", "Grid wall — Sliding and louvre",
      "Each row its own: a low row of fixed glass, a row of sliding windows with no mullions, a louvre over them"),
+    # (P3 D4, 30/11/2026: a cell of a pattern)
+    ("jali", "Grid wall — Patterned panels",
+     "A frame between the columns, under the beam: a cobogó panel in each "
+     "pane, an opaque panel at the foot — the pattern is picked in the "
+     "wall's Cells tab"),
+    # (#31 B3, 30/11/2026: the transoms staggered)
+    ("staggered", "Grid wall — Staggered",
+     "Narrow panes, the transoms high and low in turn — move one with its "
+     "grip, right-click to add or delete one"),
+    ("staggered_panels", "Grid wall — Staggered panels",
+     "Narrow panes, an opaque panel at the foot of each, high and low in "
+     "turn"),
 )
 
 #: a column's ready styles: key, label, section, base, capital, tip
@@ -412,7 +475,7 @@ RAILING_PARTS = (
          ((True, "On"), (False, "Off")), _railed))
 
 DOOR_SIZES = (
-    _size("w", "Width", 0.50, 3.00, 0.05, 0.90,
+    _size("w", "Width", 0.50, 4.00, 0.05, 0.90,
           (0.60, 0.70, 0.80, 0.90, 1.00, 1.20, 1.60, 2.00, 2.40),
           _plain_door),
     _size("h", "Height", 1.80, 3.00, 0.05, 2.10, (2.10, 2.20, 2.40),
@@ -474,12 +537,31 @@ WINDOW_INIT = {"w": 1.20, "h": 1.20, "sill": 1.00}
 #: the panes see-through or OPAQUE (his ask, 2026-10-14: IngeTrazo has no
 #: reflections and shows the lines behind any see-through glass — an opaque
 #: pane reads as glass at a distance)
-GLASS_PART = Part("glass", "Glass", (("clear", "See-through"),
-                                     ("opaque", "Opaque")))
-DOOR_GLASS_PART = Part("glass", "Glass", (("clear", "See-through"),
-                                          ("opaque", "Opaque")),
-                       lambda o: o.get("leaf") in ("glass", "half")
-                       or o.get("op") == "shop")
+#: …«Frosted» since #31 A3 (30/11/2026: the same pane, its right name), and
+#: TINTED ones — the curtain wall's (Pro)
+GLASS_CHOICES = (("clear", "See-through"), ("opaque", "Frosted"),
+                 ("grey", "Grey", "pro"), ("bronze", "Bronze", "pro"),
+                 ("green", "Green", "pro"))
+GLASS_PART = Part("glass", "Glass", GLASS_CHOICES)
+
+
+def _door_has_glass(o) -> bool:
+    """A door with glass: a glazed / half-glass leaf, a shopfront, its
+    sidelights, a top light, an arch's half-round light. (Not «_door_glass»:
+    that is the card's picture further down, which took the name over —
+    01/12/2026.)"""
+    if o.get("leaf") in ("glass", "half") or o.get("op") == "shop":
+        return True
+    if not _plain_door(o):
+        return False
+    try:
+        top = float(o.get("top_h") or 0.0) > 0.0
+    except (TypeError, ValueError):
+        top = False
+    return top or o.get("top") == "arched" or _has_sides(o)
+
+
+DOOR_GLASS_PART = Part("glass", "Glass", GLASS_CHOICES, _door_has_glass)
 #: doors & windows, batch 1 (openfinish.py, his go 2026-10-27): the leaf's
 #: style, a handle, the colours. A record without them: as before
 FRAME_COLOURS = (("white", "White"), ("black", "Black"), ("bronze", "Bronze"),
@@ -499,11 +581,43 @@ DOOR_FINISH_PARTS = (
     Part("leaf", "Leaf", (("solid", "Plain"), ("panels", "Panels"),
                           ("six", "6 panels"), ("half", "Half glass"),
                           ("glass", "Glass"), ("planks", "Planks"),
-                          ("dutch", "Dutch")),
-         _plain_door, tip="Glass on a swing door: a french door"),
+                          ("dutch", "Dutch"), ("pattern", "Pattern", "pro"),
+                          ("shaker", "Shaker", "pro"),
+                          ("hpanels", "Horizontal panels", "pro"),
+                          ("vpanels", "Vertical panels", "pro")),
+         _plain_door, tip="Glass on a swing door: a french door · Pattern: "
+                          "a frame round a pattern — pick it with Tools ▸ "
+                          "Patterns, a click on the door"),
     _size("top_h", "Top light", 0.0, 1.20, 0.05, 0.0, (0.30, 0.40, 0.50),
           lambda o: _plain_door(o) and o.get("top", "square") == "square",
           tip="A fixed glass pane over the door, a bar between (0: none)"),
+    Part("leaf_n", "Panel count", ((2, "2", "pro"), (3, "3", "pro"),
+                              (4, "4", "pro"), (6, "6", "pro")),
+         lambda o: _plain_door(o) and o.get("leaf") == "panels",
+         dflt=_panels_shown),
+    Part("top_n", "Top light panes", ((1, "One"),
+                                       ("aligned", "Aligned", "pro"),
+                                       (2, "2", "pro"), (3, "3", "pro"),
+                                       (4, "4", "pro")),
+         lambda o: _plain_door(o) and o.get("top", "square") == "square"
+         and _num(o.get("top_h")) > 0.0,
+         tip="Aligned: a bar over each mullion (the sidelights', a pair's "
+             "middle)",
+         dflt=lambda o: "aligned" if _has_sides(o) else 1),
+    # SIDELIGHTS (#31, Drazen — 30/11/2026, Pro)
+    Part("side", "Sidelights", (("none", "None"), ("left", "Left", "pro"),
+                                ("right", "Right", "pro"),
+                                ("both", "Both", "pro")), _sided,
+         tip="Fixed glass beside the door, a mullion between — the leaf "
+             "keeps its width, the opening grows"),
+    _size("side_w", "Sidelight width", 0.25, 1.00, 0.05, 0.40,
+          (0.30, 0.40, 0.50, 0.60), _has_sides),
+    Part("side_n", "Sidelight panes", ((1, "1"), (2, "2"), (3, "3"),
+                                       (4, "4")), _has_sides),
+    _size("side_kick", "Sidelight base", 0.0, 0.90, 0.05, 0.0,
+          (0.0, 0.20, 0.40), _has_sides,
+          tip="A solid base under the sidelight's glass (0: just its "
+              "frame)"),
     Part("handle", "Handle", (("none", "None"), ("lever", "Lever"),
                               ("knob", "Knob"), ("pull", "Pull bar")),
          _plain_door),
@@ -798,7 +912,7 @@ def _door_set(op: str, leaf: str, leaves: int = 1, top_h: float = 0.0) -> dict:
     """What a door's card sets: everything that tells it from the others.
     (A card is a whole model: another one picked leaves nothing of the last.)"""
     return {"op": op, "leaf": leaf, "leaves": leaves, "top_h": top_h,
-            "pocket": False,
+            "pocket": False, "side": "none",
             **({"top": "square"} if op == "swing" else {})}
 
 
@@ -864,6 +978,77 @@ CATALOG = {
         Type("barn2", "Double plank", "door_barn2",
              _door_set("swing", "planks", 2), "Two plank leaves: sheds, gates",
              {"w": 2.00, "h": 2.20, "handle": "pull"}),
+        # a PATTERN leaf (P3 D5, 30/11/2026 — Pro): a frame round a pattern;
+        # Tools ▸ Patterns, a click on the door: another pattern
+        *(() if edition.lite() else (
+            Type("gate", "Gate (cobogó)", "door_gate",
+                 dict(_door_set("swing", "pattern", 2),
+                      pattern={"id": "cobogo.square"}),
+                 "Two leaves, a cobogó pattern in a frame: a garden's, a "
+                 "yard's gate — another pattern: Tools ▸ Patterns, a click "
+                 "on it",
+                 {"w": 2.40, "h": 2.00, "handle": "pull",
+                  "leaf_c": "black"}),
+            Type("jali", "Jali door", "door_jali",
+                 dict(_door_set("swing", "pattern"),
+                      pattern={"id": "kumiko.asanoha"}),
+                 "A leaf of lattice in a frame: the air and the light "
+                 "through it", dict(DOOR_INIT, handle="lever")),
+            Type("screen", "Sliding screen", "door_screen",
+                 dict(_door_set("sliding", "pattern"),
+                      pattern={"id": "geo.square"}),
+                 "A lattice leaf on a rail along the inside face: a "
+                 "screen that slides", dict(DOOR_INIT, handle="pull")))),
+        # WITH SIDELIGHTS (#31, Drazen — 30/11/2026, Pro): one door, fixed
+        # glass beside its leaf; the leaf 0.90 (a pair 1.60), the opening
+        # the whole unit
+        *(() if edition.lite() else (
+            Type("side_right", "Sidelight right", "door_side_right",
+                 dict(_door_set("swing", "solid"), side="right",
+                      glass="clear"),
+                 "A plain leaf, fixed glass on its right",
+                 {"w": 1.35, "h": 2.10, "handle": "lever", "side_w": 0.40,
+                  "side_n": 1, "side_kick": 0.0}),
+            Type("side_left", "Sidelight left (frosted)", "door_side_left",
+                 dict(_door_set("swing", "solid"), side="left",
+                      glass="opaque"),
+                 "A plain leaf, frosted glass on its left: light, no view",
+                 {"w": 1.35, "h": 2.10, "handle": "lever", "side_w": 0.40,
+                  "side_n": 1, "side_kick": 0.0}),
+            Type("side_both", "Both sidelights", "door_side_both",
+                 dict(_door_set("swing", "solid"), side="both",
+                      glass="clear"),
+                 "A plain leaf between two sidelights",
+                 {"w": 1.80, "h": 2.10, "handle": "lever", "side_w": 0.40,
+                  "side_n": 1, "side_kick": 0.0}),
+            Type("side_both_top", "Both + top light", "door_side_both_top",
+                 dict(_door_set("swing", "solid", top_h=0.40), side="both",
+                      glass="clear", top_n="aligned"),
+                 "Two sidelights and a top light over it all, its bars "
+                 "over the mullions",
+                 {"w": 1.80, "h": 2.50, "handle": "lever", "side_w": 0.40,
+                  "side_n": 1, "side_kick": 0.0}),
+            Type("side_planks", "Planks + sidelight", "door_side_planks",
+                 dict(_door_set("swing", "planks"), side="left",
+                      glass="clear", side_n=3),
+                 "A leaf of vertical boards, a sidelight of 3 panes on its "
+                 "left",
+                 {"w": 1.35, "h": 2.10, "handle": "pull", "side_w": 0.40,
+                  "side_kick": 0.0}),
+            Type("side_panelled", "Panelled + tinted sidelight",
+                 "door_side_panelled",
+                 dict(_door_set("swing", "panels"), side="right",
+                      glass="grey"),
+                 "A panelled leaf, grey glass on its right",
+                 {"w": 1.35, "h": 2.10, "handle": "lever", "side_w": 0.40,
+                  "side_n": 1, "side_kick": 0.0}),
+            Type("side_double", "Double + both sidelights",
+                 "door_side_double",
+                 dict(_door_set("swing", "solid", 2), side="both",
+                      glass="clear"),
+                 "Two leaves between two sidelights: an entrance",
+                 {"w": 2.50, "h": 2.10, "handle": "lever", "side_w": 0.40,
+                  "side_n": 1, "side_kick": 0.0}))),
         Type("sliding", "Sliding", "door_sliding",
              _door_set("sliding", "solid"),
              "One leaf on a rail along the inside face",
@@ -1115,7 +1300,7 @@ CATALOG = {
                   "Auto: as wide as its model makes them"),
          _size("gw_sill", "Panel height", 0.0, 2.00, 0.05, 1.00,
                (0.0, 0.90, 1.00, 1.10, 1.20),
-               lambda o: o.get("gwm") in ("industrial", "office"),
+               lambda o: o.get("gwm") in ("industrial", "office", "jali"),
                tip="The opaque panel at the foot, from the floor"),
          _size("gw_band", "Window band", 0.20, 1.50, 0.05, 0.60,
                (0.40, 0.50, 0.60, 0.80),
@@ -1133,10 +1318,11 @@ CATALOG = {
              ("casement", "Casement"), ("sliding", "Sliding"),
              ("louvre", "Louvre"), ("door", "Door"),
              ("door2", "Double door"), ("door_s", "Sliding door"),
-             ("empty", "Empty")),
+             ("pattern", "Pattern"), ("empty", "Empty")),
               lambda o: bool(o.get("gwm")),
               tip="Pick what goes in, then click the panes of a grid "
-                  "wall — only the pane clicked changes"),
+                  "wall — only the pane clicked changes (Pattern: the "
+                  "wall's, picked in its Cells tab)"),
          Part("gw_join", "Join panes", (("join", "Join"),
                                         ("split", "Split")),
               lambda o: bool(o.get("gwm")),
@@ -1148,7 +1334,17 @@ CATALOG = {
               lambda o: bool(o.get("gwm")),
               tip="Copy: the selected grid wall's pattern is kept. Paste: "
                   "it goes onto the grid walls selected (their lengths "
-                  "and places stay)"))),
+                  "and places stay)"),
+         # a raised floor's FOUNDATION WALL under it (#32, 01/12/2026 —
+         # Pro): shown for an outside wall that has one (or set Off) — the
+         # selected walls' own, never the next one's
+         *(() if edition.lite() else (
+             Part("fd", "Foundation", ((True, "Auto — to the ground"),
+                                       (False, "Off")),
+                  lambda o: bool(o.get("_fd")),
+                  tip="The concrete wall under it, from the floor down to "
+                      "the ground (a raised floor) — Off: none under this "
+                      "one (a porch's open side, a wall on a beam)"),)))),
     "column": Shelf("Columns", (
         Type("rect", "Rectangular", "col_rect",
              {"section": "rect", "cbase": "none", "ccap": "none"}),
@@ -1231,7 +1427,16 @@ CATALOG = {
              {"ceiling": True, "block": False, "t": 0.02},
              "A suspended ceiling: a board at its own height over the floor "
              "(the plenum above it) — drawn as a slab, «Inside the walls» "
-             "gives a room's in one click")) + (
+             "gives a room's in one click"),) + (
+        # a PERGOLA's cover (P3 D7, 30/11/2026 — Pro): a ceiling born
+        # pierced with slats, over its posts and beams
+        () if edition.lite() else (
+            Type("pergola", "Pergola cover", "slab_pergola",
+                 {"ceiling": True, "block": False, "t": 0.05,
+                  "pattern": {"id": "slats.vertical"}},
+                 "A pergola's cover: slats at its own height, drawn as a "
+                 "slab over the posts and beams — another pattern: Tools ▸ "
+                 "Patterns, a click on it"),)) + (
         # BY MARKET (markets.py — PLANO_PISOS_BARROTES 4b): its layers and
         # joists, on the selected slabs and the next ones
         tuple(Type("f_" + m[0], m[1], "fk_" + m[0], MK.floor_set(m[0]), m[2])
@@ -1830,6 +2035,16 @@ CATALOG = {
                (0.0, 0.50, 1.00, 1.10),
                lambda o: o.get("kind") == "flat" or (
                    o.get("kind") == "hidden" and not o.get("pauto", True))))),
+    # A RAISED FLOOR (#32, Sept — 01/12/2026, Pro): the Footing tool's
+    # library — the ground floor that high over the highest ground under
+    # its outside walls (the project's «Ground floor level»); «Other
+    # height…»: the project window, its «Raised floor» fold
+    **({} if edition.lite() else {"footing": Shelf("Raised floor", tuple(
+        Type(f"rf_{k}", lab, f"raised_{k}", {"_raised": h}, tip)
+        for k, h, lab, tip in RAISED_CARDS) + (
+        Type("rf_more", "Other height…", "raised_more", {"_raised": "more"},
+             "Any height, the foundation Auto / Off and how deep it goes "
+             "into the ground: the project window, «Raised floor»"),))}),
 }
 
 #: the «Building elements» (the left section, not phases): set up in the
@@ -1850,7 +2065,9 @@ REC_KEYS = {"column": {"section": "shape"},
 
 #: the libraries with YOUR types, and the option that keeps the one picked
 #: (a slab's: «stype», its record's too — slab layers, 2026-10-23)
-TYPE_OPT = {"wall": "wtype", "slab": "stype", "profile": "profile"}
+TYPE_OPT = {"wall": "wtype", "slab": "stype", "profile": "profile",
+            # his own PATTERNS (P2, 29/11/2026): the pattern picked is «id»
+            "pattern": "id"}
 
 
 def rec_changes(key: str, changes: dict) -> dict:
@@ -1872,12 +2089,15 @@ UNSET = {"cbase": "none", "ccap": "none", "sec": "rect",
          "top": "square", "oshape": "rect", "louvred": False, "bars_x": 0,
          "bars_z": 0, "top_h": 0.0, "lw1": 0.0, "lw2": 0.0, "lw3": 0.0,
          "garage": "sectional", "leaf": "solid", "leaves": 1,
-         "pocket": False,
+         "pocket": False, "side": "none",
+         # (#31: a door's glass and sidelight panes unset)
+         "glass": "clear", "side_n": 1,
          # a wall without boards' relief (clad.py)
          "clad": "none"}
 #: a card's value that its variants still fit: a «solid» leaf is also a
 #: panelled or a half-glass one (the Swing card stays lit, 2026-10-27)
-ALIKE = {("leaf", "solid"): ("solid", "panels", "half")}
+ALIKE = {("leaf", "solid"): ("solid", "panels", "half", "shaker",
+                             "hpanels", "vpanels")}
 
 
 def current_type(shelf: Shelf, opts: dict) -> str | None:
@@ -2134,6 +2354,36 @@ def _wall_look(p, look: str) -> None:
     p.drawLine(QPointF(8, 86), QPointF(88, 86))
 
 
+def _wall_grid_stagger(p, panels: bool) -> None:
+    """A STAGGERED grid wall's card (#31 B3): the transoms high and low in
+    turn (an opaque panel under them: ``panels``)."""
+    glass = QColor("#8fc3dd")
+    glass.setAlpha(150)
+    p.setPen(Qt.NoPen)
+    p.setBrush(DIM)
+    p.drawRect(QRectF(6, 10, 84, 9))                     # the beam
+    p.drawRect(QRectF(6, 19, 9, 67))                     # the columns
+    p.drawRect(QRectF(81, 19, 9, 67))
+    x0, x1, y0, y1 = 15.0, 81.0, 19.0, 86.0
+    cols = 5
+    xs = [x0 + (x1 - x0) * i / cols for i in range(cols + 1)]
+    for i, (a, b) in enumerate(zip(xs, xs[1:])):
+        t = (70.0 if panels else 62.0) if i % 2 == 0 else \
+            (78.0 if panels else 44.0)
+        p.setPen(Qt.NoPen)
+        p.setBrush(glass)
+        p.drawRect(QRectF(a, y0, b - a, t - y0))
+        p.setBrush(QColor("#e9e6df") if panels else glass)
+        p.drawRect(QRectF(a, t, b - a, y1 - t))
+        p.setPen(_pen(ACCENT, 2.6))
+        p.drawLine(QPointF(a, t), QPointF(b, t))
+    p.setPen(_pen(ACCENT, 2.6))
+    p.setBrush(Qt.NoBrush)
+    for x in xs:
+        p.drawLine(QPointF(x, y0), QPointF(x, y1))
+    p.drawRect(QRectF(x0, y0, x1 - x0, y1 - y0))
+
+
 def _wall_grid(p, model: str) -> None:
     """A grid wall's card: two columns, the beam over them, the frame
     between — panel, awning windows and glass (Industrial) or all glass."""
@@ -2159,13 +2409,26 @@ def _wall_grid(p, model: str) -> None:
     elif model == "vent":
         rows = [(y0, 44.0, "louvre"), (44.0, 70.0, "glass"),
                 (70.0, y1, "glass")]
+    elif model == "jali":
+        rows = [(y0, 70.0, "pattern"), (70.0, y1, "panel")]
     else:
         rows = [(y0, 52.0, "glass"), (52.0, y1, "glass")]
     for a, b in zip(xs, xs[1:]):
         for top, bot, fill in rows:
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#e9e6df") if fill == "panel" else glass)
+            p.setBrush(QColor("#e9e6df") if fill == "panel" else
+                       QColor("#bdb6aa") if fill == "pattern" else glass)
             p.drawRect(QRectF(a, top, b - a, bot - top))
+            if fill == "pattern":                # a cobogó's round holes
+                p.setBrush(QColor("#4a4f56"))
+                n = max(2, int((b - a) / 6))
+                d = (b - a) / n
+                y = top + d / 2
+                while y + d / 2 <= bot + 1e-6:
+                    for k in range(n):
+                        p.drawEllipse(QPointF(a + d * (k + 0.5), y),
+                                      d * 0.32, d * 0.32)
+                    y += d
             if fill == "awning":                 # hinged at the top
                 p.setPen(_pen(INK, 1.4, True))
                 p.drawLine(QPointF(a + 2, top + 2), QPointF((a + b) / 2,
@@ -2301,6 +2564,33 @@ def _block(p) -> None:
     p.setBrush(Qt.NoBrush)
     p.drawPolygon(QPolygonF(front))
     p.drawPolygon(QPolygonF(side))
+
+
+def _raised(p, h: float, dim: bool = False) -> None:
+    """A RAISED FLOOR (#32): the house's floor ``h`` m over the ground, a
+    foundation wall (the accent) under each outside wall, into the ground;
+    ``dim``: its height's arrow («Other height…»)."""
+    g = 78.0                                       # the ground
+    f = g - 6.0 - h * 40.0                         # the floor's top
+    p.setPen(_pen(DIM, 2.0))
+    p.drawLine(QPointF(4, g), QPointF(92, g))
+    for x in range(10, 96, 10):                    # the earth's hatch
+        p.drawLine(QPointF(x, g + 2), QPointF(x - 6, g + 10))
+    p.setPen(Qt.NoPen)
+    p.setBrush(ACCENT)                             # the foundation walls
+    for x in (14, 74):
+        p.drawRect(QRectF(x, f, 8, g + 7 - f))
+    p.setBrush(INK)
+    p.drawRect(QRectF(14, f - 6, 68, 6))           # the floor slab
+    for x in (14, 74):                             # the walls
+        p.drawRect(QRectF(x, 12, 8, f - 18))
+    if dim:
+        p.setPen(_pen(ACCENT, 2.0))
+        x = 88
+        p.drawLine(QPointF(x, f), QPointF(x, g))
+        for y, s in ((f, 1), (g, -1)):
+            p.drawLine(QPointF(x, y), QPointF(x - 4, y + 5 * s))
+            p.drawLine(QPointF(x, y), QPointF(x + 4, y + 5 * s))
 
 
 def _ceiling(p) -> None:
@@ -2848,6 +3138,9 @@ PICS = {
     "wall_grid_living": lambda p: _wall_grid(p, "living"),
     "wall_grid_partition": lambda p: _wall_grid(p, "partition"),
     "wall_grid_vent": lambda p: _wall_grid(p, "vent"),
+    "wall_grid_jali": lambda p: _wall_grid(p, "jali"),
+    "wall_grid_staggered": lambda p: _wall_grid_stagger(p, False),
+    "wall_grid_staggered_panels": lambda p: _wall_grid_stagger(p, True),
     "col_rect": _col_rect, "col_round": _col_round,
     "beam_s": lambda p: _beam(p, 15, 40), "beam_m": lambda p: _beam(p, 20,
                                                                     45),
@@ -2926,6 +3219,23 @@ def _opening_pics() -> dict:
         "door_double_panelled": lambda p: D(p, "panels", 2),
         "door_french2": lambda p: D(p, "glass", 2),
         "door_barn2": lambda p: D(p, "planks", 2),
+        # (P3 D5: a pattern leaf)
+        "door_gate": lambda p: D(p, "pattern", 2, wide=True),
+        "door_jali": lambda p: D(p, "jali"),
+        "door_screen": lambda p: D(p, "jali", op="sliding"),
+        # (#31 A5: with sidelights)
+        "door_side_right": lambda p: CP.door_sides(p, right=True),
+        "door_side_left": lambda p: CP.door_sides(p, left=True,
+                                                  glass="opaque"),
+        "door_side_both": lambda p: CP.door_sides(p, True, True),
+        "door_side_both_top": lambda p: CP.door_sides(p, True, True,
+                                                      top=True),
+        "door_side_planks": lambda p: CP.door_sides(p, left=True,
+                                                    style="planks", panes=3),
+        "door_side_panelled": lambda p: CP.door_sides(p, right=True,
+                                                      style="panels",
+                                                      glass="grey"),
+        "door_side_double": lambda p: CP.door_sides(p, True, True, n=2),
         "door_sliding": lambda p: D(p, op="sliding"),
         "door_sliding2": lambda p: D(p, n=2, op="sliding"),
         "door_barn": lambda p: D(p, "planks", op="sliding"),
@@ -2939,6 +3249,10 @@ def _opening_pics() -> dict:
 
 
 PICS.update(_opening_pics())
+# a raised floor's cards (#32 — Pro; the shelf is the Pro's only)
+PICS.update({f"raised_{k}": (lambda p, h=h: _raised(p, h))
+             for k, h, _l, _t in RAISED_CARDS})
+PICS["raised_more"] = lambda p: _raised(p, 0.6, dim=True)
 
 
 def _pave_pic(p, key: str) -> None:
@@ -3121,22 +3435,233 @@ PICS["rk_solid"] = (lambda p: _layers_pic(
     p, ({"name": "", "t": 0.20, "role": "core"},), None, None))
 
 
+# ---- Tools ▸ Patterns (patterns.py — Pro, PLANO_PADROES.md 28/11/2026) ------
+#: a card = a pattern (all of them generated, the families in «More»);
+#: «None»: the solid wall back. How it goes in, its region, its sizes below
+_PAT_ROT = tuple((float(a), f"{a}°") for a in (0, 15, 30, 45, 60, 90))
+
+
+def _pattern_pic(p, pid: str) -> None:
+    """A pattern's card: its own solid, three cells across, in the tools'
+    blue (the material of the screen; the holes the card's ground)."""
+    from PySide6.QtGui import QPainterPath
+    from . import patterns as PT
+    x0, y0, side = 10.0, 10.0, 76.0
+    if pid == "none":
+        p.setPen(_pen(INK, 2))
+        p.setBrush(QColor("#4a4f56"))
+        p.drawRect(QRectF(x0, y0, side, side))
+        return
+    pat = PT.get(pid)
+    if pat is None:
+        return
+    try:
+        g = PT.preview(pat, 1.0, 1.0, 3.0 if pat["module"] < 0.5 else 1.6)
+    except Exception:  # noqa: BLE001 — a card never breaks the strip
+        return
+    path = QPainterPath()
+    path.setFillRule(Qt.OddEvenFill)
+    for q in getattr(g, "geoms", [g]):
+        if q.is_empty or q.geom_type != "Polygon":
+            continue
+        for ring in [q.exterior] + list(q.interiors):
+            pts = list(ring.coords)
+            path.moveTo(x0 + pts[0][0] * side, y0 + (1 - pts[0][1]) * side)
+            for u, v in pts[1:]:
+                path.lineTo(x0 + u * side, y0 + (1 - v) * side)
+            path.closeSubpath()
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor("#2f7df6"))
+    p.drawPath(path)
+    p.setPen(_pen(INK, 1.5))
+    p.setBrush(Qt.NoBrush)
+    p.drawRect(QRectF(x0, y0, side, side))
+
+
+def _pattern_shelf() -> Shelf:
+    from . import patterns as PT
+    fam = dict(PT.FAMILIES)
+    # (a low wall's / a railing's / a void's pattern — patternels.py,
+    # 29/11/2026: «_el» — pierces it whole: no «how», no «where»)
+    wall = (lambda o: o.get("_el", "wall") == "wall"
+            and not o.get("_draw"))
+    draw = (lambda o: bool(o.get("_draw")))
+    over = (lambda o: o.get("mode") == "over" and wall(o))
+    pierce = (lambda o: o.get("mode", "pierce") == "pierce"
+              and o.get("_el") not in ("void", "door"))
+    # a «Pattern panel» (P3 D6): the tool's next one (no element picked)
+    # or one selected — its thickness, and how it takes an IngeTrazo face
+    tool = (lambda o: "_el" not in o and not o.get("_draw"))
+    thick = (lambda o: over(o) or o.get("_el") == "panel" or tool(o))
+    return Shelf("Patterns", (
+        Type("none", "None", "pat_none", {"id": "none"},
+             "No pattern: the solid wall back (Ctrl+Z does it too)"),) + tuple(
+        Type(pt["id"], pt["name"], "pat_" + pt["id"], {"id": pt["id"]},
+             fam.get(pt["family"], ""))
+        for pt in PT.catalog() if pt["family"] != "mine"),
+        (Part("mode", "How", (("pierce", "Pierce the wall"),
+                              ("over", "Over the face")), wall,
+              tip="Pierce: the pattern goes THROUGH the wall, its own "
+                  "thickness — a cobogó wall, a jali. Over the face: the "
+                  "wall stays whole, the pattern a screen in front of the "
+                  "face clicked (a brise, a cladding) — on a slab, or on "
+                  "a wall's top: a panel lying on it, that follows it"),
+         Part("face", "IngeTrazo face", (("replace", "Replace the face"),
+                                         ("keep", "Keep the face")), tool,
+              tip="A click on a face of the model (a group of IngeTrazo, "
+                  "standing, lying or sloped — a pergola's cover, a "
+                  "gable): it becomes a panel with the pattern. Replace: "
+                  "the panel in its place, the face gone (Ctrl+Z gives "
+                  "it back). Keep: the face stays, the panel 1 mm in "
+                  "front of it"),
+         Part("region", "Where", (("all", "Whole wall"),
+                                  ("height", "Between heights"),
+                                  ("rect", "A stretch")), wall,
+              tip="Whole wall: all of it. Between heights: from one height "
+                  "to another over its floor. A stretch: from — to along "
+                  "the wall (from its start) and between two heights"),
+         _size("z0", "From height", 0.0, 20.0, 0.05, 0.90,
+               (0.0, 0.30, 0.90, 1.10, 2.10),
+               lambda o: o.get("region") in ("height", "rect") and wall(o),
+               tip="Over the wall's foot"),
+         _size("z1", "To height", 0.10, 20.0, 0.05, 2.60,
+               (2.10, 2.40, 2.60, 2.80, 3.00),
+               lambda o: o.get("region") in ("height", "rect") and wall(o)),
+         _size("s0", "From (along)", 0.0, 100.0, 0.05, 0.0,
+               (0.0, 0.50, 1.00),
+               lambda o: o.get("region") == "rect" and wall(o),
+               tip="From the wall's start (where it was drawn from)"),
+         _size("s1", "To (along)", 0.10, 100.0, 0.05, 1.00,
+               (1.00, 2.00, 3.00, 4.00),
+               lambda o: o.get("region") == "rect" and wall(o)),
+         # «Draw a screen» (29/11/2026): the next screen's own sizes
+         _size("scr_h", "Screen height", 0.30, 20.0, 0.05, 2.10,
+               (1.10, 2.10, 2.40, 2.70, 3.00), draw,
+               tip="How high the next screen stands over the floor"),
+         _size("scr_t", "Screen thickness", 0.02, 0.60, 0.01, 0.10,
+               (0.05, 0.07, 0.10, 0.15, 0.20), draw,
+               tip="Its thickness — a cobogó block's is 7 to 10 cm"),
+         _size("frame", "Solid border", 0.0, 1.00, 0.01, 0.10,
+               (0.0, 0.05, 0.10, 0.15, 0.20), pierce,
+               tip="The wall kept solid all round the pattern — and round "
+                   "its doors and windows (a low wall: its foot, its top "
+                   "and a post at every bend)"),
+         _size("module", "Module", 0.02, 3.00, 0.01, 0.20,
+               (0.05, 0.10, 0.20, 0.30, 0.40, 0.60),
+               tip="One cell of the pattern, across. None typed: its own "
+                   "— a little bigger on a big wall, so it stays light"),
+         # the same size as whole cells on the selected wall (29/11/2026:
+         # as many across / up as you want; the module follows)
+         _size("cols", "Cells across", 1, 400, 1, 10, (4, 6, 8, 12, 20),
+               lambda o: o.get("cols") is not None, unit="",
+               tip="How many whole cells across the wall's pattern — the "
+                   "module follows"),
+         _size("rows", "Cells up", 1, 400, 1, 6, (2, 4, 6, 8, 12),
+               lambda o: o.get("rows") is not None, unit="",
+               tip="How many whole cells up the wall's pattern — the "
+                   "module follows"),
+         _size("band", "Bar", 0.003, 0.30, 0.001, 0.02,
+               (0.005, 0.01, 0.02, 0.03, 0.05),
+               tip="The width of a bar — between two holes, the material "
+                   "left between them"),
+         Part("rot", "Turn", _PAT_ROT,
+              tip="The pattern turned on the wall"),
+         Part("fit", "Cells", ((True, "Whole cells"), (False, "Exact module")),
+              tip="Whole cells: the module stretched a little so whole "
+                  "cells fill the region (no cell cut at its edges). Exact "
+                  "module: the module as typed, cut where it ends"),
+         _size("gap", "Off the face", 0.0, 1.00, 0.01, 0.05,
+               (0.0, 0.02, 0.05, 0.10, 0.20), over,
+               tip="How far the screen stands off the wall's face"),
+         _size("depth", "Depth", 0.005, 0.30, 0.005, 0.03,
+               (0.01, 0.02, 0.03, 0.05, 0.10), thick,
+               tip="The screen's own thickness — a panel's (on a face of "
+                   "IngeTrazo, on a slab's top)"),
+         Part("side", "Face", ((1, "Left of its line"),
+                               (-1, "Right of its line")), over,
+              tip="The face of the wall the screen stands on (a click on "
+                  "a face picks it)"),
+         Part("_type", "Wall type", (("save", "Save as wall type…"),), wall,
+              dflt=lambda _o: None,
+              tip="The selected wall — its layers and its pattern — one "
+                  "of YOUR wall types: the next walls drawn of it are "
+                  "born with this pattern"),
+         Part("_cut", "For cutting", (("dxf", "Export DXF…"),),
+              lambda o: wall(o) or o.get("_el") == "panel",
+              dflt=lambda _o: None,
+              tip="The selected walls' patterns, flat, in millimetres — "
+                  "the outlines a laser, a CNC or a waterjet cuts")))
+
+
+if not edition.lite():
+    try:
+        CATALOG["pattern"] = _pattern_shelf()
+        PICS["pat_none"] = (lambda p: _pattern_pic(p, "none"))
+        # (the slabs' «Pergola cover» — P3 D7: its slats)
+        PICS["slab_pergola"] = (lambda p: _pattern_pic(p, "slats.vertical"))
+        from . import patterns as _PT
+        for _pt in _PT.catalog():
+            PICS["pat_" + _pt["id"]] = (lambda p, k=_pt["id"]:
+                                        _pattern_pic(p, k))
+    except ImportError:              # (a Lite built without them)
+        pass
+
+
+#: his patterns' cards, drawn: (id, the pattern's object) → QIcon
+_MINE_ICONS: dict = {}
+
+
 def your_icon(key: str, t: dict) -> QIcon:
     """One of YOUR types' cards: a wall / slab type's layers, a profile's
     cut (never cached: it is his, edited at will). Layers of it hidden in
     the 3D (``_hidden``, layerview.py): a struck eye in its corner."""
+    if key == "pattern":                 # his own pattern (P2): itself
+        from . import patterns as PT
+        if PT.get(t["id"]) is None:
+            PT.add_user([t])
+        pat = PT.get(t["id"])
+        ck = (t["id"], id(pat))
+        if ck in _MINE_ICONS:            # (drawn once: 60 ms a card)
+            return _MINE_ICONS[ck]
+        pm = QPixmap(PX, PX)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        try:
+            _pattern_pic(p, t["id"])
+        except Exception:  # noqa: BLE001 — a blank card, never a broken one
+            pass
+        p.end()
+        if len(_MINE_ICONS) > 64:
+            _MINE_ICONS.clear()
+        _MINE_ICONS[ck] = QIcon(pm)
+        return _MINE_ICONS[ck]
     if key != "profile":
         ic = layers_icon(t["layers"], t["t"], t.get("frame"))
-        if not t.get("_hidden"):
+        pat = (t.get("pattern") or {}).get("id")             if isinstance(t.get("pattern"), dict) else None
+        if not t.get("_hidden") and not pat:
             return ic
         from . import icons
         pm = ic.pixmap(PX, PX)
         p = QPainter(pm)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setBrush(QColor(30, 33, 37, 220))
-        p.setPen(Qt.NoPen)
-        p.drawEllipse(QRectF(PX - 38, 2, 36, 36))
-        p.drawPixmap(PX - 35, 5, icons.icon("eye_off").pixmap(30, 30))
+        if pat:
+            # a type WITH A PATTERN («Save as wall type», 29/11/2026): its
+            # pattern's card small in the corner — its walls are born in it
+            p.save()
+            p.translate(PX - 44, PX - 44)
+            p.scale(0.45, 0.45)
+            p.fillRect(QRectF(6, 6, 84, 84), QColor("#1e2125"))
+            try:
+                _pattern_pic(p, pat)
+            except Exception:  # noqa: BLE001 — the layers' card as ever
+                pass
+            p.restore()
+        if t.get("_hidden"):
+            p.setBrush(QColor(30, 33, 37, 220))
+            p.setPen(Qt.NoPen)
+            p.drawEllipse(QRectF(PX - 38, 2, 36, 36))
+            p.drawPixmap(PX - 35, 5, icons.icon("eye_off").pixmap(30, 30))
         p.end()
         return QIcon(pm)
     PF.add([t])
@@ -3185,11 +3710,38 @@ def type_changes(t: Type, opts: dict, picked: int) -> dict:
     return ch
 
 
+def _dup_mine(key: str, t, pick) -> list:
+    """A pattern of ArchXQ's: «Duplicate as mine…» on its right-click (P2
+    U3) — the same window as a drawing of his, this pattern read in it."""
+    if key != "pattern" or t is None or t.key == "none"             or t.key.startswith("u_"):
+        return []
+    from .i18n import tr
+    return [(tr("Duplicate as mine…"),
+             lambda k=t.key: pick({"_types": "dupmine", "_tid": k}))]
+
+
+def _mine_menu(key: str, tid: str, pick) -> list:
+    """A pattern of HIS: its right-click (P2.1 D4) — Edit… · Rename… ·
+    Duplicate · Export… (this one alone) · Delete, after its Help."""
+    if key != "pattern":
+        return []
+    from .i18n import tr
+    acts = (("edit", tr("Edit…")), ("rename", tr("Rename…")),
+            ("duplicate", tr("Duplicate")), ("export_one", tr("Export…")),
+            ("delete", tr("Delete…")))
+    return [(None, None)] + [
+        (text, lambda a=a: pick({"_types": a, "_tid": tid}))
+        for a, text in acts]
+
+
 def new_type_tip(key: str) -> str:
     from .i18n import tr
     if key == "profile":
         return tr("A profile of your own: draw its cut as a flat face with "
                   "IngeTrazo's tools, click here, then click the face")
+    if key == "pattern":
+        return tr("A pattern of your own: draw a rectangle (the cell) and "
+                  "the drawing inside it, select it all, click here")
     return (tr("A type of your own, from the wall selected (or the next "
                "one's thickness) — then its layers in the wall's window, "
                "«Layers»") if key == "wall" else
@@ -3222,6 +3774,9 @@ class Card(QToolButton):
         from PySide6.QtWidgets import QMenu
         m = QMenu(self)
         for text, fn in self.on_menu():
+            if text is None:                 # (None, None): a separator
+                m.addSeparator()
+                continue
             m.addAction(text).triggered.connect(lambda _c=False, fn=fn: fn())
         e.accept()
         m.exec(e.globalPos())
@@ -3637,6 +4192,26 @@ class LibraryPanel(QWidget):
         f.returnPressed.connect(typed)
         return row
 
+    def _mine_click(self, opt: str, tid: str) -> None:
+        """A pattern of HIS clicked: picked — or, the same card clicked
+        again within the double-click time (on this card or on the one the
+        strip was made again with), its editor."""
+        import time
+        from PySide6.QtWidgets import QApplication
+        now = time.monotonic()
+        last = getattr(self, "_mine_last", None)
+        self._mine_last = (tid, now)
+        if last is not None and last[0] == tid \
+                and now - last[1] < QApplication.doubleClickInterval() / 1000:
+            self._mine_edit(tid)
+            return
+        self.on_pick(self.key, {opt: tid})
+
+    def _mine_edit(self, tid: str) -> None:
+        """A pattern of HIS: its editor (a double-click, two clicks)."""
+        self._mine_last = None
+        self.on_pick(self.key, {"_types": "edit", "_tid": tid})
+
     def _your_types(self, opts: dict, pro_locked: bool) -> None:
         """YOUR wall / slab types (0.15.0, A2; slabs: slab layers): a card
         each (its layers drawn) and «+ New type» — picked: the next ones
@@ -3649,7 +4224,8 @@ class LibraryPanel(QWidget):
         except Exception:  # noqa: BLE001 — no cards, the rest stays
             items = []
         from .help import help_button
-        lab = QLabel(tr("Your types"))
+        lab = QLabel(tr("My patterns") if self.key == "pattern"
+                     else tr("Your types"))
         lab.setStyleSheet("color: #8a9099; font-size: 11px; "
                           "letter-spacing: 1px;")
         # the title and its «?»: how to make one (his ask, 10/11/2026 — the
@@ -3667,6 +4243,7 @@ class LibraryPanel(QWidget):
         # call, 2026-10-28 — «in use» + its star never let him delete one);
         # the trash DELETES the type (asked first; its walls keep the layers)
         prof = self.key == "profile"
+        mine = self.key == "pattern"
         for i, t in enumerate(items):
             b = self._card(QSize(84, 86), CARD_CSS)
             b.setIcon(your_icon(self.key, t))
@@ -3678,18 +4255,36 @@ class LibraryPanel(QWidget):
             b.setToolTip(t["name"] + ("  (ArchXQ IT Pro)" if pro_locked
                                       else "") + "\n"
                          + (tr("Double-click: its name and category") if prof
+                            else tr("Double-click: edit it — its walls "
+                                    "follow") if mine
                             else tr("Double-click: its name and layers"))
+                         + ("\n" + tr("In this project only — picked, "
+                                      "«+ Add to my library» below")
+                            if t.get("project_only") else "")
                          + ("\n" + tr("Some of its layers are hidden in the "
                                       "3D — «Show all layers» in its window")
                             if t.get("_hidden") else ""))
-            b.clicked.connect(lambda _c=False, tid=t["id"]: self.on_pick(
-                self.key, {opt: tid}))
-            b.on_double = lambda tid=t["id"]: self.on_pick(
-                self.key, {"_types": "edit", "_tid": tid})
+            if mine:
+                # a pattern of his: two clicks on its card open its editor
+                # even when the strip was made again between them (a
+                # pattern picked in the view: the 1st click puts it in and
+                # the strip comes back new — the 2nd fell on another card,
+                # no double-click; his test, 01/12/2026)
+                b.clicked.connect(lambda _c=False, tid=t["id"]:
+                                  self._mine_click(opt, tid))
+                b.on_double = lambda tid=t["id"]: self._mine_edit(tid)
+            else:
+                b.clicked.connect(lambda _c=False, tid=t["id"]: self.on_pick(
+                    self.key, {opt: tid}))
+                b.on_double = lambda tid=t["id"]: self.on_pick(
+                    self.key, {"_types": "edit", "_tid": tid})
             from . import cardhelp as CH          # its right-click: Help
-            CH.attach(b, self.key, mine=t)
+            CH.attach(b, self.key, mine=t, extra=_mine_menu(
+                self.key, t["id"], lambda ch, k=self.key: self.on_pick(k, ch)))
             p = b.add_pin("", tr("Delete this profile from your library — "
                                  "the ones placed stay") if prof else
+                          tr("Delete this pattern from your library — the "
+                             "walls with it keep it") if mine else
                           tr("Delete this type — its elements keep its "
                              "layers"),
                           lambda tid=t["id"]: self.on_pick(
@@ -3726,6 +4321,9 @@ class LibraryPanel(QWidget):
         if cur and any(t["id"] == cur for t in items):
             acts += [("edit", tr("Edit…"))] + (
                 [] if prof else [("duplicate", tr("Duplicate"))])
+        if mine and any(t["id"] == cur and t.get("project_only")
+                        for t in items):
+            acts += [("keep", tr("+ Add to my library"))]
         if not prof:                     # (a profile: kept in his library)
             acts += [("import", tr("Import…"))]
             if items:
@@ -3737,8 +4335,15 @@ class LibraryPanel(QWidget):
             b.setStyleSheet("QPushButton { color: #5bc8e8; border: none; "
                             "padding: 1px 4px; } QPushButton:hover { "
                             "text-decoration: underline; }")
-            b.clicked.connect(lambda _c=False, act=act: self.on_pick(
-                self.key, {"_types": act}))
+            # a pattern's Edit… / Duplicate / + Add: the card MARKED — a
+            # pattern picked in the view (or its wall) marks ITS card, not
+            # the tool's next one (his test, 01/12/2026: Edit… did nothing,
+            # the tool's next was «None»)
+            ch = {"_types": act}
+            if mine and act in ("edit", "duplicate", "keep") and cur:
+                ch["_tid"] = cur
+            b.clicked.connect(lambda _c=False, ch=ch: self.on_pick(
+                self.key, dict(ch)))
             row.addWidget(b)
         if acts:
             row.addStretch(1)
@@ -3863,6 +4468,11 @@ class LibraryPanel(QWidget):
                           + ("   PRO" if pro_locked else ""))
         apart = key in BUILDING_ELEMENTS
         self.sub.setText(
+            # (#32: the raised floor's cards change the PROJECT, never the
+            # footings selected)
+            tr("How high the ground floor stands over the ground — the "
+               "foundation walls go down to it by themselves")
+            if key == "footing" else
             tr("Click a type to change the {what} selected — or "
                "double-click one: its window changes them all", what=picked)
             if picked > 1 else
@@ -3906,7 +4516,8 @@ class LibraryPanel(QWidget):
             b.setToolTip(card_tip(t)
                          + ("  (ArchXQ IT Pro)" if pro_locked else ""))
             from . import cardhelp as CH          # its right-click: Help
-            CH.attach(b, self.key, t)
+            CH.attach(b, self.key, t, extra=_dup_mine(
+                self.key, t, lambda ch: self.on_pick(self.key, ch)))
             ch = type_changes(t, opts, picked)
             b.clicked.connect(lambda _c=False, ch=ch:
                               self.on_pick(self.key, ch))
@@ -3953,6 +4564,8 @@ class LibraryPanel(QWidget):
             if part.show is not None and not part.show(opts):
                 continue
             lab = QLabel(part.label)
+            if key == "glazing":         # («Columns»: of panes, not pillars)
+                lab.setProperty("axq_ctx", "grid")
             lab.setStyleSheet("color: #8a9099;")
             self.body_lay.addWidget(lab)
             if part.kind == "slider":
@@ -4187,7 +4800,8 @@ class AllTypesDialog(QDialog):
             b.setToolTip(card_tip(t))
             ch = type_changes(t, self.opts, self.picked)
         from . import cardhelp as CH              # its right-click: Help
-        CH.attach(b, self.key, t, mine)
+        CH.attach(b, self.key, t, mine, extra=_dup_mine(
+            self.key, t, self._pick) if mine is None else None)
         b.setCheckable(True)
         b.setChecked(on)
         b.clicked.connect(lambda _c=False, ch=ch: self._pick(ch))

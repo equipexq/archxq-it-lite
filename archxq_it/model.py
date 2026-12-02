@@ -40,7 +40,8 @@ UNITS = ("Metric (m)", "Imperial (ft-in)")
 LEVEL_PARTS = (("slabs", "Slabs", ("slab",)),
                ("framing", "Columns & beams", ("column", "beam")),
                ("footings", "Footings", ("footing",)),
-               ("walls", "Walls", ("wall",)),
+               # (a «Pattern panel» — patternface.py, P3 D6 — with them)
+               ("walls", "Walls", ("wall", "pattern", "panel")),
                ("openings", "Openings", ("opening",)),
                ("ramps", "Ramps & stairs", ("ramp", "stair")),
                ("guards", "Low walls & guards", ("guard",)),
@@ -56,6 +57,10 @@ DEFAULT_PROJECT = {
     "units": UNITS[0],
     "north_deg": 0.0,           # project north, clockwise from +Y
     "ground_level": 0.0,        # finished floor of the ground floor (m)
+    # a RAISED FLOOR (#32, 01/12/2026 — the Pro): the foundation under the
+    # outside walls goes down to the ground by itself («auto») or not
+    # («off»), ``fd_sink`` into it (structure.raised_on / fd_sink)
+    "foundation": "auto", "fd_sink": 0.10,
     "paper": "A3", "orientation": "Landscape", "scale": "1:100",
 }
 
@@ -178,6 +183,13 @@ def load(raw) -> dict:
         proj = dict(DEFAULT_PROJECT)
         proj.update({k: v for k, v in raw["project"].items()
                      if k in DEFAULT_PROJECT})
+        if proj.get("foundation") not in ("auto", "off"):
+            proj["foundation"] = "auto"
+        try:
+            proj["fd_sink"] = round(min(max(float(proj["fd_sink"]), 0.0),
+                                        1.5), 3)
+        except (TypeError, ValueError):
+            proj["fd_sink"] = 0.10
         doc["project"] = proj
     if isinstance(raw.get("levels"), list) and raw["levels"]:
         doc["levels"] = raw["levels"]
@@ -257,6 +269,16 @@ def load(raw) -> dict:
     doc["slab_types"] = wall_types(raw.get("slab_types"))
     from . import profiles as PF
     doc["profile_types"] = PF.clean_user(raw.get("profile_types"))
+    # HIS patterns (P2, 29/11/2026): known before a wall asks for one
+    doc["pattern_types"] = []
+    try:
+        from . import patternuser as _PU
+        from . import patterns as _PT
+        doc["pattern_types"] = _PU.clean_user(raw.get("pattern_types"))
+        _PT.add_user(doc["pattern_types"])
+        _PU.set_project(doc["pattern_types"])
+    except ImportError:              # (a Lite built without them)
+        pass
     doc["structure"] = _structure(_with_aside("structure"),
                                   {r["id"] for r in doc["levels"]},
                                   {t["id"]: t for t in doc["slab_types"]},
@@ -485,6 +507,17 @@ def wall_types(raw) -> list[dict]:
         # one made from a market card (markets.py): found again by it
         if t.get("market"):
             out[-1]["market"] = str(t["market"])[:16]
+        # its PATTERN (patternwall.py, «Save as wall type», 29/11/2026 —
+        # Pro): the walls drawn of it are born with it (the Lite keeps it
+        # as it is, for the Pro)
+        if isinstance(t.get("pattern"), dict):
+            try:
+                from .patternwall import clean as _pat_clean
+                pt = _pat_clean(t["pattern"])
+            except ImportError:
+                pt = dict(t["pattern"])
+            if pt:
+                out[-1]["pattern"] = pt
     return out
 
 
@@ -607,6 +640,18 @@ def _walls(raw, level_ids: set, types: dict | None = None,
                     g = dict(w["gw"])
                 if g:
                     rec["gw"] = g
+            # its PATTERN (patternwall.py, the Pro's, 28/11/2026 — the Lite
+            # keeps it as it came, built as a plain wall there; a curved
+            # wall's too since P3 D1, 30/11/2026)
+            if isinstance(w.get("pattern"), dict) \
+                    and kind in ("line", "arc", "circle"):
+                try:
+                    from .patternwall import clean as _pat_clean
+                    pt = _pat_clean(w["pattern"])
+                except ImportError:
+                    pt = dict(w["pattern"])
+                if pt:
+                    rec["pattern"] = pt
         rec["align"] = w.get("align") if w.get("align") in WALL_ALIGNS \
             else "centre"
         if w.get("align") == "core_out":
@@ -614,6 +659,9 @@ def _walls(raw, level_ids: set, types: dict | None = None,
         if ty is not None:
             rec["type"] = ty["id"]
         rec["side"] = -1 if w.get("side") == -1 else 1
+        # «Foundation: Off» on this wall (#32): none under it
+        if w.get("fd") is False:
+            rec["fd"] = False
         rec["level"] = str(w["level"])
         wid = str(w.get("id") or "") or uuid.uuid4().hex[:8]
         while wid in ids:
@@ -712,7 +760,7 @@ _ST_LABEL = {"column": "Column", "beam": "Beam", "slab": "Slab",
              "footing": "Footing", "roof": "Roof", "ramp": "Ramp",
              "stair": "Stair", "guard": "Low wall", "glazing": "Grid",
              "street": "Street", "profile": "Profile", "copy": "Copies",
-             "shaped": "Adopted"}
+             "shaped": "Adopted", "panel": "Pattern panel"}
 #: a grid's choices / sizes kept (glazing.py — here, without Qt); the open
 #: kinds (a cobogó, a lattice, slats) since 2026-10-27, cells from 3 cm
 _GLAZ_CHOICES = {"place": ("void", "free", "window"),
@@ -742,6 +790,19 @@ _GUARD_CHOICES = {"kind": ("wall", "wallrail", "glass", "steel", "boundary"),
                   "rail_infill": ("vertical", "bars", "cables"),
                   "rail_fix": ("frameless", "posts"),
                   "rail_profile": ("round", "square")}
+
+
+def _pattern_kept(e: dict) -> dict | None:
+    """An element's PATTERN as kept (patternwall.clean — the Lite, which
+    has none, keeps it as it is, for the Pro): None, none."""
+    raw = e.get("pattern")
+    if not isinstance(raw, dict):
+        return None
+    try:
+        from .patternwall import clean as _pat_clean
+        return _pat_clean(raw)
+    except ImportError:
+        return dict(raw) if raw.get("id") else None
 
 
 def _pt(p) -> list[float]:
@@ -1261,6 +1322,9 @@ def _structure(raw, level_ids: set,
                 rec["holes"] = [[_pt(p) for p in h]
                                 for h in e.get("holes") or []
                                 if isinstance(h, list) and len(h) >= 3]
+                pt = _pattern_kept(e)   # its PATTERN (patternels.py, Pro)
+                if pt:
+                    rec["pattern"] = pt
                 # its ARCS and ROUNDED CORNERS (curved.py, PLANO_CURVAS F1,
                 # 13/11/2026): kept only while they still make these very
                 # corners — else (a tool that knew nothing of them changed
@@ -1447,6 +1511,9 @@ def _structure(raw, level_ids: set,
                            base=min(max(float(e.get("base", 0.0)), -1.0),
                                     60.0),
                            cap=bool(e.get("cap", False)))
+                pt = _pattern_kept(e)   # its PATTERN (patternels.py, Pro)
+                if pt:
+                    rec["pattern"] = pt
                 try:            # its stepped top: each step this high at most
                     rec["step_h"] = min(max(float(e.get("step_h", 0.15)),
                                             0.05), 0.50)
@@ -1669,6 +1736,15 @@ def _structure(raw, level_ids: set,
                            angle=float(e.get("angle", 0.0)),
                            cat=e.get("cat") if e.get("cat") in SP.CATS
                            else "other", mesh=mesh)
+            elif t == "panel":              # a «Pattern panel» (P3 D6)
+                from . import patternface as PF
+                got = PF.clean(e)
+                if got is None:
+                    continue                 # (nothing left of it)
+                rec.update(got)
+                pt = _pattern_kept(e)        # its PATTERN (the Pro's)
+                if pt:
+                    rec["pattern"] = pt
             elif t == "glazing":            # a «Building element» (glazing.py)
                 for k, allowed in _GLAZ_CHOICES.items():
                     rec[k] = e.get(k) if e.get(k) in allowed else allowed[0]
@@ -1841,8 +1917,15 @@ def _openings(raw, wall_ids: set, lost: list | None = None) -> list[dict]:
             if lost is not None:             # kept aside, untouched (#13)
                 lost.append({"part": "openings", "rec": o})
             continue
-        if o.get("glass") == "opaque":       # opaque panes (2026-10-14)
-            rec["glass"] = "opaque"
+        if o.get("glass") in ("opaque", "grey", "bronze", "green"):
+            # opaque panes (2026-10-14) — «Frosted» — or tinted (#31 A3)
+            rec["glass"] = o["glass"]
+        if rec["kind"] == "void" or (rec["kind"] == "door"
+                                     and rec.get("leaf") == "pattern"):
+            # a PATTERN filling it — or a door's pattern leaf (P3 D5) (Pro)
+            pt = _pattern_kept(o)
+            if pt:
+                rec["pattern"] = pt
         # its SHAPE (shapes.py, 2026-10-31) — the rectangle: nothing kept;
         # a round is as high as it is wide
         from .shapes import clean as shape_keys

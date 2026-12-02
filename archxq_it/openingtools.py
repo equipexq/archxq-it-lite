@@ -58,6 +58,21 @@ def symbol_lines(o: dict, wall: dict, seg) -> list:
     if o.get("op") == "shop" and o["kind"] in ("door", "window"):
         from .shopfront import plan_lines
         return plan_lines(o, wall, P, s0, s1, t)
+    if o["kind"] == "door" and o.get("side") not in (None, "none"):
+        from . import openfinish as OF
+        f = S.FRAME
+        lw, rw = OF.sides_of(o, f)
+        if lw or rw:
+            # its SIDELIGHTS (#31): their glass as a fixed window's, then
+            # the door between the mullions as a door of its own
+            d0 = s0 + (lw + f if lw else 0.0)
+            d1 = s1 - (rw + f if rw else 0.0)
+            for a, b, on in ((s0 + f, s0 + f + lw, lw),
+                             (s1 - f - rw, s1 - f, rw)):
+                if on:
+                    lines += [(P(a, c), P(b, c)) for c in (-t / 3, t / 3)]
+            sub = dict(o, pos=(d0 + d1) / 2, w=d1 - d0, side="none")
+            return lines + symbol_lines(sub, wall, seg)
     if o["kind"] == "window" and o.get("op") in S.WIN_KINDS:
         lines += _window_lines(o, wall, P, s0, s1, t, u, n)
     elif o["kind"] == "window":
@@ -567,8 +582,8 @@ class OpeningTool(_PlotTool):
             from .shopfront import DEFAULTS          # a shopfront's own
             rec["op"] = "shop"
             rec.update({k: o.get(k, v) for k, v in DEFAULTS.items()})
-        if o.get("glass") == "opaque":               # opaque panes
-            rec["glass"] = "opaque"
+        if o.get("glass") in ("opaque", "grey", "bronze", "green"):
+            rec["glass"] = o["glass"]          # opaque / tinted (#31 A3)
         if self.kind in ("window", "void") and rec.get("op") != "shop" \
                 and o.get("oshape", "rect") != "rect":   # its shape (10-31)
             from .shapes import clean as shape_keys

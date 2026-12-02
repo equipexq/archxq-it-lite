@@ -14,7 +14,8 @@ choice kept yet — a new one or one saved before the sky — starts with the
 default sky ON; one where he turned it off opens off.
 
 Drawn by skydraw (in place of the host's own sky) only while ArchXQ is on,
-in the 3D view: never in the plan, the elevations, hidden line or x-ray.
+in the 3D view: never in the plan, the elevations, hidden line or x-ray —
+nor over IngeTrazo's own 360° panorama (its display style's, 0.6.4).
 """
 from __future__ import annotations
 
@@ -132,13 +133,29 @@ def write(ui, **change) -> dict:
 
 
 # ---- when it shows --------------------------------------------------------------------
+def _host_style(viewport):
+    return getattr(viewport, "_frame_style", None) or \
+        getattr(getattr(viewport, "scene", None), "display_style", None)
+
+
+def host_panorama(viewport) -> str:
+    """The 360° picture IngeTrazo itself draws behind this view — its display
+    style's «panorama» (IngeTrazo 0.6.4, drawn inside its own sky); '' when
+    none. With one, ArchXQ's sky stands aside: it would cover it."""
+    p = getattr(_host_style(viewport), "panorama", "")
+    return p if isinstance(p, str) and p.strip() else ""
+
+
 def host_sky_off(viewport) -> str:
     """'' when IngeTrazo draws a sky in this view; else why it doesn't."""
-    st = getattr(viewport, "_frame_style", None) or \
-        getattr(getattr(viewport, "scene", None), "display_style", None)
+    st = _host_style(viewport)
     if st is not None and not getattr(st, "sky", True):
         return tr("The sky is off in this project's display style "
                   "(IngeTrazo): turn it on there to see the picture")
+    if host_panorama(viewport):
+        return tr("IngeTrazo shows its own 360° panorama here (the display "
+                  "style's): ArchXQ's sky stands aside. Take the panorama "
+                  "off there to see this sky")
     for name in ("_terrain_showing", "_base_map_showing", "_photo_showing"):
         fn = getattr(viewport, name, None)
         try:
@@ -158,6 +175,10 @@ def _when(ui, viewport):
             return False
         if getattr(ui, "viewport", None) is viewport and (
                 getattr(ui, "plan_on", False) or getattr(ui, "side_view", None)):
+            return False
+        # IngeTrazo's own 360° panorama (0.6.4): its sky, drawn first,
+        # holds it — ours would cover it all (29/11/2026)
+        if host_panorama(viewport):
             return False
         st = getattr(viewport, "_frame_style", None)
         return getattr(st, "face_mode", "") not in _HIDE_FACES

@@ -985,7 +985,8 @@ class Measure(QWidget):
     valueChanged = Signal(float)
 
     def __init__(self, value: float, lo: float, hi: float,
-                 step: float = 0.05, suffix: str = " m") -> None:
+                 step: float = 0.05, suffix: str = " m",
+                 snap: bool = False) -> None:
         from PySide6.QtWidgets import QDoubleSpinBox, QSlider
         super().__init__()
         lay = QHBoxLayout(self)
@@ -1011,6 +1012,10 @@ class Measure(QWidget):
         lay.addWidget(self.bar, 1)
         lay.addWidget(self.field)
         self._step = step
+        # ``snap``: the bar on whole steps (5 mm, 5 cm…), not on «the
+        # least + n steps» — and its least where the field's is (his
+        # freeze, 01/12/2026: the pattern window's bars)
+        self._snap = bool(snap)
         self._busy = False
         self.setRange(lo, hi)
         self.field.setSingleStep(step)
@@ -1024,8 +1029,11 @@ class Measure(QWidget):
     def _to_bar(self, v: float) -> None:
         self._busy = True
         try:
-            self.bar.setValue(int(round((v - self.field.minimum())
-                                        / max(self._step, 1e-6))))
+            if self._snap:
+                self.bar.setValue(int(round(v / max(self._step, 1e-6))))
+            else:
+                self.bar.setValue(int(round((v - self.field.minimum())
+                                            / max(self._step, 1e-6))))
         finally:
             self._busy = False
 
@@ -1037,8 +1045,12 @@ class Measure(QWidget):
     def _dragged(self, i: int) -> None:
         if self._busy:
             return
-        v = self.field.minimum() + i * self._step
-        if self.field._host:                 # on a whole inch (1/4", 1/16")
+        if self._snap:                       # a whole step, in the range
+            v = min(max(i * self._step, self.field.minimum()),
+                    self.field.maximum())
+        else:
+            v = self.field.minimum() + i * self._step
+        if self.field._host and not self._snap:   # a whole inch (1/4"…)
             v = min(max(round(v / self._step) * self._step,
                         self.field.minimum()), self.field.maximum())
         self._busy = True
@@ -1056,8 +1068,14 @@ class Measure(QWidget):
 
     def setRange(self, lo: float, hi: float) -> None:  # noqa: N802
         self.field.setRange(lo, hi)
-        self.bar.setRange(0, max(1, int(round((hi - lo) / max(self._step,
-                                                               1e-6)))))
+        s = max(self._step, 1e-6)
+        if getattr(self, "_snap", False):
+            a = int(-(-lo // s)) if lo > 0 else 0     # the first whole step
+            b = max(a + 1, int((hi + 1e-9) // s))
+            self.bar.setRange(a, b)
+            self._to_bar(self.field.value())
+            return
+        self.bar.setRange(0, max(1, int(round((hi - lo) / s))))
 
     def setDecimals(self, n: int) -> None:  # noqa: N802
         self.field.setDecimals(n)
@@ -1083,9 +1101,11 @@ class Measure(QWidget):
         self.bar.setToolTip(s)
 
 
-def metres(value: float, lo: float, hi: float, step: float = 0.05) -> Measure:
-    """dialogs._metres' place in the new windows: a bar + its field."""
-    return Measure(value, lo, hi, step)
+def metres(value: float, lo: float, hi: float, step: float = 0.05,
+           snap: bool = False) -> Measure:
+    """dialogs._metres' place in the new windows: a bar + its field
+    (``snap``: the bar on whole steps — Measure)."""
+    return Measure(value, lo, hi, step, snap=snap)
 
 
 # ---- the drawing beside the fields -----------------------------------------------------

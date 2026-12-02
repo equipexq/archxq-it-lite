@@ -207,6 +207,17 @@ _LEAF = ("Picked for doors already placed, it changes their leaf only — "
          "their size, hinge and side stay.")
 _TWO = ("Two leaves, each on its own jamb: no Hinge to choose. "
         "<b>Leaves</b> 1 turns it into a single door.")
+_PAT_LEAF = ("Another pattern: <b>Tools ▸ Patterns</b>, pick one, click the "
+             "door — its sizes and colour too. <b>None</b> there: a plain "
+             "leaf again.")
+#: a door WITH SIDELIGHTS (#31, 30/11/2026)
+_SIDES = ["The <b>Width</b> is the whole door, sidelights and all; the "
+          "leaf keeps 0.90 — <b>Sidelights</b> Left, Right or Both on a "
+          "door already placed: its leaf keeps its width, the opening "
+          "grows.",
+          "<b>Sidelight width</b>, <b>Sidelight panes</b> (1–4), "
+          "<b>Sidelight base</b> (a solid base under the glass); "
+          "<b>Glass</b>: See-through, Frosted or a tint — the whole door's."]
 _GARAGE = [
     "<b>Kind</b>: Sectional, Roll-up or Up-and-over; <b>Finish</b>: "
     "Steel, White, Anthracite or Wood.",
@@ -218,6 +229,29 @@ _GARAGE_LIMITS = ["No hinge, no In / Out: it lifts."]
 COMMON = {
     "window": {"use": _W_USE, "limits": _W_LIMITS, "fix": _W_FIX},
     "door": {"use": _D_USE, "limits": _D_LIMITS, "fix": _D_FIX},
+    # a RAISED FLOOR's cards (#32, Sept — 01/12/2026, Pro)
+    "footing": {
+        "use": [
+            "A card sets the project's <b>Ground floor level</b>: the ground "
+            "floor that high over the <b>highest ground</b> under its "
+            "outside walls. The walls, the structure and the levels above "
+            "follow at once.",
+            "Under every <b>outside wall</b> a <b>foundation wall</b> goes "
+            "down to the ground by itself, 10 cm into it — or onto the strip "
+            "footing under it. The columns go down to their pad footings.",
+            "<b>Other height…</b>: the project window, its <b>Raised "
+            "floor</b> fold — any height, the foundation <b>Auto / Off</b>, "
+            "how deep it goes.",
+            "One wall without it (a porch's open side): select it, "
+            "<b>Foundation: Off</b> in the Library."],
+        "limits": [
+            "A basement in an excavation changes nothing: its walls go down "
+            "to the pit's floor, as always.",
+            "The steps up to the door are not drawn by themselves: a stair "
+            "from the Library.",
+            "The foundation is part of its wall: «Show ▸ Walls» hides it "
+            "with it."],
+        "fix": []},
 }
 
 
@@ -358,9 +392,9 @@ CARDS = {
         "six": _t("One leaf with six raised panels on each face.",
                   [_SINGLE, _LEAF]),
         "half": _t("Glass over a solid lower half.",
-                   ["<b>Glass</b>: See-through or Opaque.", _SINGLE, _LEAF]),
+                   ["<b>Glass</b>: See-through, Frosted or a tint.", _SINGLE, _LEAF]),
         "french": _t("One glazed leaf in a slim frame.",
-                     ["<b>Glass</b>: See-through or Opaque.", _SINGLE,
+                     ["<b>Glass</b>: See-through, Frosted or a tint.", _SINGLE,
                       _LEAF]),
         "plank": _t("Vertical boards on the front; ledges and braces on the "
                     "back.", [_SINGLE, _LEAF]),
@@ -370,15 +404,44 @@ CARDS = {
             "A plain leaf with a fixed glass pane over it, a bar between.",
             ["<b>Top light</b>: the pane's height; the door's Height "
              "includes it — it comes 2.50 = 2.10 + 0.40.", _SINGLE]),
+        # WITH SIDELIGHTS (#31, 30/11/2026 — Pro)
+        "side_right": _t("A plain leaf with fixed glass on its right, a "
+                         "mullion between — one door.", _SIDES),
+        "side_left": _t("A plain leaf with frosted glass on its left: "
+                        "light comes in, no one sees in.", _SIDES),
+        "side_both": _t("A plain leaf between two sidelights.", _SIDES),
+        "side_both_top": _t(
+            "Two sidelights and a top light over the whole door, its bars "
+            "over the mullions.",
+            _SIDES + ["<b>Top light</b>: its height; <b>Top light panes</b>"
+                      ": Aligned, One, or 2–4 equal panes."]),
+        "side_planks": _t("A leaf of vertical boards and a sidelight of "
+                          "three panes on its left.", _SIDES),
+        "side_panelled": _t("A panelled leaf with grey glass on its right.",
+                            _SIDES),
+        "side_double": _t("Two leaves between two sidelights: an entrance.",
+                          [_TWO] + _SIDES),
         "double": _t("Two plain leaves meeting in the middle.",
                      ["It comes 1.60 wide; each leaf takes half.", _TWO]),
         "double_panelled": _t("Two panelled leaves meeting in the middle.",
                               [_TWO]),
         "french2": _t("Two glazed leaves meeting in the middle "
                       "(porta-balcão).",
-                      [_TWO, "<b>Glass</b>: See-through or Opaque."]),
+                      [_TWO, "<b>Glass</b>: See-through, Frosted or a tint."]),
         "barn2": _t("Two plank leaves: sheds, gates.",
                     ["It comes 2.00 × 2.20 with pull bars.", _TWO]),
+        # (P3 D5, 30/11/2026: a pattern leaf — Pro)
+        "gate": _t("Two leaves, each a cobogó pattern in a frame — a "
+                   "garden's, a yard's gate.",
+                   ["It comes 2.40 × 2.00, black, with pull bars.", _TWO,
+                    _PAT_LEAF]),
+        "jali": _t("One leaf of lattice in a frame: the air and the light "
+                   "through it.", [_SINGLE, _PAT_LEAF]),
+        "screen": _t("A lattice leaf on a rail along the wall's face — a "
+                     "screen that slides.",
+                     ["<b>Hinge · slides to</b>: the side it opens to (Tab). "
+                      "<b>Opens</b> In / Out: the face its leaf runs on.",
+                      _PAT_LEAF]),
         "sliding": _t(
             "One leaf on a rail along the wall's face.",
             ["<b>Hinge · slides to</b>: the side it opens to (Tab). "
@@ -502,7 +565,16 @@ _GRID = [
     "sizes and colours.",
     "Picked for a wall already drawn, it keeps the wall's thickness; a new "
     "one is 10 cm deep. A door or window drawn in it cuts every piece.",
+    "Selected, it has a <b>grip</b> on each mullion and transom: drag it "
+    "(a number typed + Enter: exact). <b>Right-click</b> on the grid: "
+    "<b>Add a mullion here</b>, <b>Add a transom here</b> (or <b>in this "
+    "pane only</b>), <b>Delete this mullion / transom</b>. «Auto» becomes "
+    "numbers — what you see stays where it is.",
 ]
+#: a staggered grid wall's (#31 B3, 30/11/2026)
+_STAGGER = ("Its panes have rows of their own, high and low in turn — "
+            "listed in its window's <b>Cells</b> tab, «Rows of a pane of "
+            "its own»; a transom's grip moves it in its pane only.")
 _BETWEEN = ("It stands BETWEEN the columns, from the floor to the "
             "underside of the beam (or slab) over it: draw ONE line along "
             "the whole front — each bay fills itself, the columns cut it.")
@@ -565,6 +637,18 @@ CARDS["wall"] = {
                            "sill panel's, from the floor."] + _GRID,
                     _GRID_LIMITS, _GRID_FIX),
     "gw_vent": _t(None, [_BETWEEN] + _GRID, _GRID_LIMITS, _GRID_FIX),
+    # (#31 B3, 30/11/2026: the transoms staggered)
+    **{k: _t(None, [_BETWEEN, _STAGGER] + _GRID, _GRID_LIMITS, _GRID_FIX)
+       for k in ("gw_staggered", "gw_staggered_panels")},
+    # (P3 D4, 30/11/2026: a row of pattern panes)
+    "gw_jali": _t(None, [_BETWEEN, "<b>Panel height</b>: the opaque "
+                         "panel's at its foot, from the floor.",
+                         "<b>Pattern panes</b> (its Cells tab): the pattern "
+                         "of its «Pattern» panes — a cobogó, a kumiko, one "
+                         "of yours. On the <b>Patterns</b> shelf, a pattern "
+                         "picked and a click on a pane of any grid wall: "
+                         "that pane becomes one."] + _GRID,
+                  _GRID_LIMITS, _GRID_FIX),
     "gw_storefront": _t(None, [_OWN_H] + _GRID, _GRID_LIMITS, _GRID_FIX),
     "gw_living": _t(None, [_OWN_H] + _GRID, _GRID_LIMITS, _GRID_FIX),
     "gw_partition": _t(None, [_OWN_H] + _GRID, _GRID_LIMITS, _GRID_FIX),
@@ -649,6 +733,19 @@ CARDS["slab"] = {
          "<b>Inside the walls</b>: a click in a room gives its ceiling.",
          "A 2 cm board, white unless you change its material."],
         ["It is no floor: the level's slab is drawn apart."]),
+    # a pergola's cover (P3 D7, 30/11/2026)
+    "pergola": _t(
+        "A ceiling born pierced: slats 5 cm deep, a solid border round "
+        "them — a pergola's cover.",
+        ["First its posts (<b>Columns</b>) and its beams (<b>Beams</b>, "
+         "<b>Its own height</b>), then this cover over them, its "
+         "<b>Ceiling height</b> at their top.",
+         "Another pattern, its module, its border: <b>Tools ▸ Patterns</b>,"
+         " a click on it — or select it and change them on the right.",
+         "A <b>sloped</b> cover: draw it in IngeTrazo, then <b>Tools ▸ "
+         "Patterns</b> and a click on its face — it becomes a pattern "
+         "panel."],
+        ["Flat, as every ceiling."]),
     **{"f_" + k: _t(None, _FLOOR)
        for k in ("fus2x10", "feutimber", "fsteel", "fraised")},
 }
@@ -1091,14 +1188,15 @@ def menu_items(element: str, t=None, mine=None, icon=None,
     return items
 
 
-def attach(card, element: str, t=None, mine=None) -> None:
+def attach(card, element: str, t=None, mine=None, extra=None) -> None:
     """Give a library card its right-click (library.Card.on_menu) and say
-    so in its tooltip."""
+    so in its tooltip. ``extra``: more of its own, [(text, fn)] (a
+    pattern's «Duplicate as mine…» — P2, 29/11/2026)."""
     from .i18n import tr
     try:
         icon = card.icon()
         card.on_menu = lambda: menu_items(element, t, mine, icon,
-                                          card.window())
+                                          card.window()) + list(extra or ())
         tip = card.toolTip()
         hint = tr("Right-click: how to use it")
         if hint not in tip:

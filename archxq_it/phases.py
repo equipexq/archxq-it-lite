@@ -180,13 +180,20 @@ ELEMENTS: dict[str, Element] = {e.key: e for e in (
     # that make things along a path (PLANO_TOOLS_CAMINHO.md, 2026-10-29)
     _e("along", "Along a path", (("Profile along", "geopath"),
                                  ("Copy along", "geopath"))),
+    # -- Tools ▸ Patterns (PLANO_PADROES.md, 28/11/2026): a card, then a
+    # click on a wall's face — it gains the pattern
+    _e("patterns", "Patterns", (("Apply a pattern", "pattern"),
+                                ("Draw a screen", "screen"))),
+    # -- Tools ▸ Objects (PLANO_OBJETOS_ABO.md, 02/12/2026): furniture and
+    # interiors at real size — a window of its own (abo_win.py), no method
+    _e("objects", "Objects", ()),
 )}
 
 #: The top bar's «Tools ▾» (his call, 2026-10-29): a drop-down of tools —
 #: procedures, not building elements — set APART from the phases: never in
 #: ``order()``, no ✔, picking one keeps the phase you are on.
 TOOLS = Phase("tools", "Tools", "Procedures that make things along a path.",
-              ("along",))
+              ("along", "patterns", "objects"))
 
 #: what a phase button's hover menu lists, when not its elements (his call,
 #: 07/11/2026): Project offers New / Edit project — the levels live in the
@@ -248,6 +255,10 @@ PRO_ELEMENTS = frozenset({
     "paving",
     # Tools ▸ Along a path (his call, 2026-10-29: Pro)
     "along", "profile", "copy",
+    # Tools ▸ Patterns (his call, 28/11/2026: Pro)
+    "patterns", "pattern",
+    # (Tools ▸ Objects — the ABO furniture — is FREE in the Lite too, whole:
+    # his call, 02/12/2026, released with its video)
 })
 
 

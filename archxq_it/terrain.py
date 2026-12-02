@@ -562,6 +562,68 @@ def ground_at(plot: dict, p) -> float:
                              plot["breaks"], p, plot.get("survey") or ())
 
 
+def onto_plot(plot: dict, p) -> tuple:
+    """``p`` itself inside the plot (or on its border); outside it, the
+    nearest point of its border — the ground out there is the border's,
+    never the edge triangle's plane carried on (a low wall «on: auto»
+    past a sloped plot's side stood up in the air, 30/11/2026)."""
+    pts = plot["corners"]
+    if len(pts) < 3 or plotgeo.inside_polygon(p, pts):
+        return (p[0], p[1])
+    best, bd = (p[0], p[1]), None
+    n = len(pts)
+    for i in range(n):
+        (ax, ay), (bx, by) = pts[i][:2], pts[(i + 1) % n][:2]
+        dx, dy = bx - ax, by - ay
+        L2 = dx * dx + dy * dy
+        t = 0.0 if L2 < 1e-12 else max(0.0, min(1.0, (
+            (p[0] - ax) * dx + (p[1] - ay) * dy) / L2))
+        q = (ax + t * dx, ay + t * dy)
+        d = math.hypot(p[0] - q[0], p[1] - q[1])
+        if bd is None or d < bd:
+            best, bd = q, d
+    return best
+
+
+def ground_fn(doc: dict, pavings: bool = False):
+    """(x, y) → the ground's elevation there AS IT IS MADE: the floor of an
+    excavation / the top of a fill the point is in, else the natural
+    ground (outside the plot: its border's — ``onto_plot``); ``pavings``:
+    a paving's top over it too (a deck 15 cm up). None: no plot.
+    (Was guards.ground_fn — a low wall «on: auto»; #32 reads it too.)"""
+    plot = doc.get("plot")
+    if not plot or not plot.get("corners"):
+        return None
+    pits = []
+    for d in doc.get("digs") or []:
+        try:
+            pits.append((d["corners"], dig_bottoms(d, doc)))
+        except Exception:  # noqa: BLE001 — that one left out
+            pass
+    paves = []
+    if pavings and doc.get("pavings"):
+        try:
+            from . import paving as PV
+            paves = [(ps, float(rec.get("h", 0.0) or 0.0))
+                     for rec, ps in reversed(PV.built_all(doc))]
+            paves = [(ps, h) for ps, h in paves if abs(h) > 1e-9]
+        except Exception:  # noqa: BLE001 — the ground without them
+            paves = []
+
+    def at(x, y):
+        for cs, bots in pits:
+            if plotgeo.inside_polygon((x, y), cs):
+                return plotgeo.height_at(cs, bots, [], (x, y))
+        z = ground_at(plot, onto_plot(plot, (x, y)))
+        if paves:
+            from . import paving as PV
+            for ps, h in paves:          # (the last drawn lies on top)
+                if PV.inside(ps, (x, y)):
+                    return z + h
+        return z
+    return at
+
+
 def tin_of(plot: dict) -> dict:
     """The natural ground's triangles (corners + survey points)."""
     return plotgeo.ground_tin(plot["corners"], plot["heights"],

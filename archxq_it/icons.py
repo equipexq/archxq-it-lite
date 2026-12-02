@@ -309,8 +309,10 @@ def _roof_walls(p) -> None:
     p.drawRect(QRectF(12, 32, 40, 24))
 
 
-def _sheet(p) -> None:
-    """A landscape sheet with its title block."""
+def _sheet_plain(p) -> None:
+    """A landscape sheet with its title block. (Was «_sheet», the same name
+    as the level's guide sheet further down, which replaced it: the
+    Sheets bar's «Make» / «Open» icons failed — found 01/12/2026.)"""
     p.setPen(_pen(INK, 3.5))
     p.setBrush(Qt.NoBrush)
     p.drawRect(QRectF(4, 12, 56, 40))
@@ -320,7 +322,7 @@ def _sheet(p) -> None:
 
 def _doc_sheets(p) -> None:
     """A sheet with a plan on it: make the drawings and sheets."""
-    _sheet(p)
+    _sheet_plain(p)
     p.setPen(_pen(ACCENT, 3.5))
     p.drawRect(QRectF(12, 18, 18, 20))
     p.drawLine(QPointF(21, 18), QPointF(21, 28))
@@ -407,7 +409,7 @@ def _doc_rooms(p) -> None:
 
 def _doc_open(p) -> None:
     """A sheet with an arrow out of it: open the sheets."""
-    _sheet(p)
+    _sheet_plain(p)
     p.setPen(_pen(ACCENT, 4))
     p.drawLine(QPointF(14, 38), QPointF(30, 22))
     p.drawLine(QPointF(20, 22), QPointF(30, 22))
@@ -806,6 +808,33 @@ def _pave_around(p) -> None:
         p.drawLine(QPointF(49, y), QPointF(57, y))
 
 
+def _pattern(p) -> None:
+    """A wall pierced with round holes, its border solid — Tools ▸
+    Patterns' «Apply a pattern»."""
+    p.setPen(_pen(INK, 3))
+    p.setBrush(ACCENT)
+    p.drawRect(QRectF(8, 8, 48, 48))
+    p.setBrush(QColor("#2b2f36"))
+    p.setPen(Qt.NoPen)
+    for i in range(3):
+        for j in range(3):
+            p.drawEllipse(QRectF(15 + i * 13, 15 + j * 13, 10, 10))
+
+
+def _screen(p) -> None:
+    """A screen standing free on the floor, pierced with round holes —
+    Tools ▸ Patterns' «Draw a screen»."""
+    p.setPen(_pen(INK, 3))
+    p.drawLine(QPointF(4, 58), QPointF(60, 58))       # the floor
+    p.setBrush(ACCENT)
+    p.drawRect(QRectF(14, 6, 36, 50))
+    p.setBrush(QColor("#2b2f36"))
+    p.setPen(Qt.NoPen)
+    for i in range(3):
+        for j in range(4):
+            p.drawEllipse(QRectF(19 + i * 10, 11 + j * 11, 7, 7))
+
+
 def _paving(p) -> None:
     """Pavers laid in rows, each row set off — the «Paving» element."""
     p.save()
@@ -835,7 +864,7 @@ def _block(p) -> None:
                              QPointF(42, 54)]))
 
 
-_CUSTOM = {"help": _help, "guides": _guides, "guard": _guard,
+_CUSTOM = {"pattern": _pattern, "screen": _screen, "help": _help, "guides": _guides, "guard": _guard,
            "wall_split": _wall_split, "wall_trim": _wall_trim,
            "wall_join": _wall_join,
            "round_corner": _round_corner, "bend_side": _bend_side,

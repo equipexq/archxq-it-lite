@@ -297,6 +297,8 @@ class ImportDialog(QDialog):
         self.plot = plot
         self.preview = preview or (lambda _p: None)
         self.setWindowTitle("Import survey points")
+        # («Columns» here: the file's columns, never a building's)
+        self.setProperty("axq_ctx", "table")
         self.setMinimumWidth(480)
         self.read = survey.read(text)
         raw = self.read["points"]

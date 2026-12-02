@@ -65,6 +65,8 @@ CATEGORIES = (N_("Walls"), N_("Wall layers"), N_("Wall framing"),
               N_("Paving"),
               # pieces adopted as they are (shaped.py — F3c)
               N_("Adopted pieces"),
+              # «Pattern panels» (patternface.py — P3 D6, 30/11/2026)
+              N_("Pattern panels"),
               N_("Rooms"), N_("Excavations"))
 _WORDS = (N_("Curtain wall"), N_("Wall"), N_("Slab"), N_("Ceiling"),
           N_("Block"), N_("Column"), N_("Round column"), N_("Beam"),
@@ -73,7 +75,10 @@ _WORDS = (N_("Curtain wall"), N_("Wall"), N_("Slab"), N_("Ceiling"),
           N_("tube"), N_("narrows to"), N_("(entasis)"),
           N_("Asphalt"), N_("Sidewalk"), N_("Curb"),
           N_("All levels"), N_("Category"), N_("Item"), N_("Level"),
-          N_("Count"), N_("Length"), N_("Area"), N_("Volume"))
+          N_("Count"), N_("Length"), N_("Area"), N_("Volume"),
+          N_("Plain"),
+          # a raised floor's (#32, 01/12/2026)
+          N_("Foundation wall"))
 FT = 0.3048
 
 
@@ -85,6 +90,26 @@ def _area(loop) -> float:
 
 def _piece_area(pc) -> float:
     return _area(pc["outer"]) - sum(_area(h) for h in pc.get("holes") or [])
+
+
+def _panel_on_area(doc: dict, e: dict) -> float:
+    """A LINKED «Pattern panel»'s area (P3 D6b): its element's top — a
+    slab's outline, a wall's plan."""
+    eid = (e.get("on") or {}).get("el")
+    s = next((x for x in doc.get("structure") or ()
+              if x.get("id") == eid), None)
+    if s is not None:
+        return max(_area(s.get("corners") or [])
+                   - sum(_area(h) for h in s.get("holes") or ()
+                         if len(h) >= 3), 0.0)
+    w = next((x for x in doc.get("walls") or () if x.get("id") == eid),
+             None)
+    if w is None:
+        return 0.0
+    try:
+        return sum(_piece_area(pc) for pc in W.plan([w]).get(eid, ()))
+    except Exception:  # noqa: BLE001 — none counted
+        return 0.0
 
 
 def _cm(v: float) -> str:
@@ -125,6 +150,36 @@ class _Sum:
         r[1] += length
         r[2] += area
         r[3] += vol
+
+
+def _pattern_q(w: dict, pcs, holes, z0: float, b: float,
+               top: float) -> dict | None:
+    """A wall's pattern for the quantities: its area (the pierced cells /
+    the screen's region), its solid (the material left), its thickness —
+    None: none (or the Lite, which has no patterns)."""
+    if not w.get("pattern"):
+        return None
+    try:
+        from . import patterns as PT
+        from . import patternwall as PW
+    except ImportError:
+        return None
+    p = PW.of(w)
+    if p is None or PW.fits(w):
+        return None
+    try:
+        f = PW.summary(w, pcs, z0, b, top, ops=holes)
+    except Exception:  # noqa: BLE001 — the wall as a plain one then
+        return None
+    if not f or f["area"] <= 0:
+        return None
+    pat = PT.get(p["id"])
+    over = p.get("mode") == "over"
+    return {"mode": p.get("mode", "pierce"), "area": f["area"],
+            "solid": f["solid"],
+            "t": float(p.get("depth", PW.DEPTH)) if over else float(w["t"]),
+            "item": f"{tr(pat['name'])} · "
+                    + (tr("Over the face") if over else tr("Pierce the wall"))}
 
 
 def take_off(doc: dict, elevations=model.elevations, volumes=None) -> list:
@@ -206,7 +261,17 @@ def take_off(doc: dict, elevations=model.elevations, volumes=None) -> list:
                 item = ty["name"]
             else:
                 item = f"{tr('Wall')} {_cm(t)}"
+            # its PATTERN (patternwall.py — Pro): the pierced area is not
+            # the wall's — the pattern's own line (a screen over the face:
+            # the wall whole, the screen apart)
+            pat = _pattern_q(w, pcs, holes, li["z0"], b, top)
+            if pat is not None and pat["mode"] == "pierce":
+                area = max(area - pat["area"], 0.0)
+                vol = max(vol - pat["area"] * t, 0.0)
             s.add("Walls", item, lid, 1, L, area, vol)
+            if pat is not None:
+                s.add("Patterns", pat["item"], lid, 0, 0.0, pat["area"],
+                      pat["solid"] * pat["t"])
             layers = W.layers_of(w)
             if len(layers) > 1 and not w.get("cw"):
                 for la in layers:
@@ -278,6 +343,20 @@ def take_off(doc: dict, elevations=model.elevations, volumes=None) -> list:
             mine = [w for w in walls if w["level"] == lid]
             feet[lid] = S.walls_footprint(W.plan(mine)) if mine else None
         return feet[lid]
+    # a RAISED floor's foundation walls (#32 — as built: the wall's plan,
+    # from the ground to its foot), with the footings
+    try:
+        fdn = S.foundations_of(doc, elevations)
+    except Exception:  # noqa: BLE001 — none counted, never broken
+        fdn = {}
+    wby = {w["id"]: w for w in walls}
+    for wid, (lid, bot, top, pcs) in fdn.items():
+        a = sum(_piece_area(pc) for pc in pcs)
+        t = float(wby[wid].get("t", 0.0) or 0.0) if wid in wby else 0.0
+        if a <= 0 or t <= 0:
+            continue
+        s.add("Footings", f"{tr('Foundation wall')} {_cm(t)}", lid, 1,
+              a / t, 0.0, a * (top - bot))
     for e in doc.get("structure") or []:
         if S.why_not(e) is not None or e["level"] not in info:
             continue
@@ -463,6 +542,20 @@ def take_off(doc: dict, elevations=model.elevations, volumes=None) -> list:
             item = tr(SP.CAT_LABEL.get(e.get("cat"), "Other"))
             s.add("Adopted pieces", item, lid, 1, 0.0,
                   0.0 if vol > 0 else SP.area(e), vol)
+        elif typ == "panel":
+            # a «Pattern panel» (patternface.py — P3 D6): its outline's
+            # area, by its pattern (a linked one: its element's top)
+            from . import patternface as PF
+            a = PF.area(e) if not e.get("on") else _panel_on_area(doc, e)
+            pid = (e.get("pattern") or {}).get("id")
+            name = tr("Plain")
+            if pid:
+                try:
+                    from . import patterns as _PT
+                    name = tr((_PT.get(pid) or {}).get("name") or pid)
+                except ImportError:         # (the Lite: no patterns)
+                    name = pid
+            s.add("Pattern panels", name, lid, 1, 0.0, a, 0.0)
         elif typ in ("stair", "ramp"):
             cat = "Stairs" if typ == "stair" else "Ramps"
             s.add(cat, f"{type_label(typ, e)} {_m(e['w'])}", lid, 1)

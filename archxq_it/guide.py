@@ -1221,6 +1221,127 @@ GUIDES["surroundings"] = {
     "keys": [("Esc", "end the tool"), ("Ctrl+Z", "undo")],
 }
 
+# Tools ▸ Patterns (PLANO_PADROES.md, 28/11/2026)
+GUIDES["patterns"] = {
+    "what": "A <b>pattern</b> in a wall — a cobogó wall, a jali, a kumiko "
+            "screen, a perforated sheet, slats. The wall stays the wall: it "
+            "gains the pattern, <b>through</b> it (its own thickness) or as "
+            "a <b>screen</b> in front of one face — straight or curved, "
+            "with a sloped or a gable top. And in low walls, railings, "
+            "openings, slabs, a grid wall's panes, doors and gates, and any "
+            "flat face of the model (a pergola's sloped cover). Over a "
+            "hundred patterns, all drawn by ArchXQ: Islamic stars, kumiko, "
+            "cobogó, geometric, organic, perforated, slats.",
+    "steps": [
+        ("Apply", "Tools ▸ Patterns. On the library (right), a pattern's "
+         "card — the most used are on the strip; <b>More</b> opens all of "
+         "them by family, with a search. Then <b>How</b> (Pierce the wall / "
+         "Over the face) and <b>Where</b> (whole wall, between heights, a "
+         "stretch). The mouse over a wall's face shows where it goes; a "
+         "click puts it there."),
+        ("Adjust", "With Tools ▸ Patterns on, select the wall: its pattern "
+         "is on the right — another card, the <b>Module</b> (one cell), the "
+         "<b>Bar</b>, the <b>Solid border</b>, <b>Turn</b> — and the wall "
+         "follows as you change them."),
+        ("Doors and windows", "A door or a window in the patterned stretch "
+         "keeps the solid border all round it — the pattern never touches "
+         "a frame."),
+        ("Take it away", "The <b>None</b> card (the selected walls), or "
+         "Ctrl+Z."),
+        ("Not only walls", "Click a <b>low wall</b> (pierced between a solid "
+         "course at its foot and one under its coping), a <b>steel "
+         "railing</b> (a laser-cut sheet between the posts), an "
+         "<b>Opening</b> in a wall (filled — an arched or a round one "
+         "too), a <b>slab</b> or a <b>ceiling</b> (pierced, a solid border "
+         "round it and under the walls on it), a <b>pane of a grid "
+         "wall</b>, a <b>door</b> (its leaf a frame round the pattern — the "
+         "library has a Gate, a Jali door, a Sliding screen)."),
+        ("A face of the model", "Click any flat face of an IngeTrazo group "
+         "— standing, lying or sloped: a pergola's sloped cover, a gable, "
+         "a bench's side. It becomes a <b>Pattern panel</b>, its exact "
+         "outline and holes. <b>IngeTrazo face</b> on the right: "
+         "<b>Replace the face</b> (the panel in its place, the face gone) "
+         "or <b>Keep the face</b> (the panel 1 mm in front of it). Its "
+         "thickness: <b>Depth</b>. Faces selected together: one panel "
+         "each."),
+        ("On a top", "<b>Over the face</b>, then a click on a slab, a "
+         "ceiling or a wall's level top: a panel lying on it, that follows "
+         "it — made bigger, moved, deleted with it."),
+        ("Draw a screen", "Tools ▸ Patterns ▸ <b>Draw a screen</b>: click "
+         "its points on the floor — a free-standing pierced screen, its "
+         "height and thickness on the right."),
+        ("Save as wall type", "A patterned wall selected: <b>Save as wall "
+         "type…</b> on the right — the walls drawn with that type come out "
+         "pierced."),
+    ],
+    "tips": [
+        "<b>Whole cells</b>: the module is stretched a little so no cell is "
+        "cut at the edges — <b>Exact module</b> keeps the size typed.",
+        "<b>Over the face</b> stands on the face you click; <b>Face</b> on "
+        "the right moves it to the other one.",
+        "A pergola: posts, beams, then a <b>Ceiling</b> on them and a "
+        "pattern in it — or its sloped cover drawn in IngeTrazo, then "
+        "clicked with a pattern picked.",
+        "A selected <b>Pattern panel</b>: <b>For cutting ▸ Export DXF…</b> "
+        "gives it flat, in mm — a sloped one too.",
+        "A very small module on a big wall makes many faces: a bigger "
+        "module, or a stretch instead of the whole wall, keeps the model "
+        "light.",
+        "On the <b>plan sheets</b>, where the cut meets a pattern it is "
+        "drawn as a band of its own, a tick at each cell.",
+    ],
+    "mistakes": [
+        "A curtain wall keeps its own panels; a grid wall takes the "
+        "pattern in a pane (click the pane) — the message at the bottom "
+        "says so.",
+        "A glass guard, a window, a garage door or a shopfront, a «Block» "
+        "or a slab with joists take no pattern; an Opening with a glass "
+        "grid keeps the grid — the message says why.",
+        "A face of a component's copy or of a locked group is kept (the "
+        "panel goes 1 mm in front of it): its faces are shared, or "
+        "locked.",
+    ],
+    "keys": [("Esc", "end the tool"), ("Ctrl+Z", "undo")],
+}
+
+# Tools ▸ Objects (PLANO_OBJETOS_ABO.md, 02/12/2026)
+GUIDES["objects"] = {
+    "what": "<b>Objects</b>: 7 791 pieces of furniture and interiors at "
+            "real size — sofas, chairs, tables, beds, storage, lamps, rugs, "
+            "plants, appliances — from the Amazon Berkeley Objects (CC BY "
+            "4.0, credit «Amazon.com»). A window of its own: it floats, it "
+            "is moved and resized, and it stays open while you place one "
+            "piece after the other.",
+    "steps": [
+        ("Find", "Type in the search — a name, a line, a colour or a code "
+         "(«sofa grey», «B07…»); or pick a <b>room</b> (living room, bedroom, "
+         "kitchen & dining…), a <b>family</b> and its <b>type</b> (Sofas → "
+         "sectionals, loveseats…). <b>★ Favourites</b> "
+         "shows only the ones you starred (the ☆ under a picture). Order, "
+         "items per page and the pictures' size are next to it."),
+        ("Texture", "Before the click, the colour picture's quality: "
+         "<b>1K</b> light (many copies, the back of the scene), <b>2K</b> "
+         "sharp up close (recommended), <b>4K</b> as the model came "
+         "(close-ups and renders). The project carries the picture: the "
+         "lighter, the lighter the file."),
+        ("Place", "Click a picture: the model comes (once — it stays in your "
+         "folder), its bar runs at the bottom; then it follows the mouse "
+         "and sits on the floor or a slab. A click drops it (one Ctrl+Z); "
+         "Esc gives it up."),
+        ("The pictures", "The first time, «Download the pictures» brings "
+         "all of them at once (about 64 MB) — or just browse: each page "
+         "brings its own. «Folder…» shows where everything is kept, moves "
+         "it to another folder, or removes the downloaded models."),
+    ],
+    "mistakes": [
+        "No internet: the pictures already here still show; a model not "
+        "downloaded yet cannot come — the bar at the bottom says so.",
+        "A heavy download (its size in orange) takes longer the first "
+        "time; its texture is made light before it goes into the project.",
+    ],
+    "keys": [("Esc", "give up the piece in hand"), ("Ctrl+Z", "undo")],
+}
+
 # Tools ▸ Along a path (his note, 10/11/2026: its Help opened empty — brief:
 # how to use the profiles, the library, and make one's own)
 GUIDES["along"] = {

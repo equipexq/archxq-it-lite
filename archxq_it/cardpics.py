@@ -198,6 +198,36 @@ def _leaf(p, x0, y0, x1, y1, style: str) -> None:
     wood = QColor(WOOD)
     _pane(p, x0, y0, x1, y1, wood, INK, 2.0)
     w, h = x1 - x0, y1 - y0
+    if style in ("pattern", "jali"):       # a pattern leaf (P3 D5)
+        m = max(3.0, w * .14)
+        ix0, iy0, ix1, iy1 = x0 + m, y0 + m, x1 - m, y1 - m * 1.6
+        p.setPen(_pen(WOOD_DARK, 1.2))
+        if style == "pattern":             # a cobogó's round holes
+            p.setBrush(QColor("#3b3026"))
+            k = max(2, int((ix1 - ix0) / 6))
+            d = (ix1 - ix0) / k
+            y = iy0 + d / 2
+            while y + d / 2 <= iy1 + 1e-6:
+                for i in range(k):
+                    p.drawEllipse(QPointF(ix0 + d * (i + .5), y),
+                                  d * .32, d * .32)
+                y += d
+            return
+        p.setBrush(QColor("#3b3026"))      # a jali's lattice
+        p.drawRect(QRectF(ix0, iy0, ix1 - ix0, iy1 - iy0))
+        p.save()
+        p.setClipRect(QRectF(ix0, iy0, ix1 - ix0, iy1 - iy0))
+        p.setPen(_pen(wood, 1.6))
+        span = (ix1 - ix0) + (iy1 - iy0)
+        t = -span
+        while t <= span:
+            p.drawLine(QPointF(ix0 + t, iy0),
+                       QPointF(ix0 + t + (iy1 - iy0), iy1))
+            p.drawLine(QPointF(ix1 - t, iy0),
+                       QPointF(ix1 - t - (iy1 - iy0), iy1))
+            t += 6
+        p.restore()
+        return
     p.setBrush(Qt.NoBrush)
     if style == "half":
         _pane(p, x0 + w * .16, y0 + h * .09, x1 - w * .16, y0 + h * .48)
@@ -264,6 +294,58 @@ def door(p, style="solid", n=1, op="swing", top=False, wide=False) -> None:
         p.drawLine(QPointF(m + 1.5, zh), QPointF(m + 5, zh))
     else:
         p.drawLine(QPointF(x1 - 9, zh), QPointF(x1 - 3, zh))
+
+
+#: a sidelight's glass on the card, by the door's «glass» (#31 A5)
+SIDE_TINTS = {"opaque": ("#e6edf0", 235), "grey": ("#7d8489", 190),
+              "bronze": ("#9a7a58", 190), "green": ("#7fae9f", 190)}
+
+
+def door_sides(p, left=False, right=False, style="solid", n=1, top=False,
+               panes=1, glass=None) -> None:
+    """A door with SIDELIGHTS from the front (#31 A5, 30/11/2026): its leaf
+    (or two) between mullions, fixed glass beside it in ``panes``, a top
+    light over it all with its bars over the mullions (``top``)."""
+    y0, y1 = 8, 90
+    p.setPen(_pen(INK, 2.5))
+    p.drawLine(QPointF(4, y1), QPointF(92, y1))
+    leaf_w, s = (30, 13) if n == 1 else (40, 12)
+    tot = leaf_w + s * (int(left) + int(right))
+    x0 = 48 - tot / 2
+    x1 = x0 + tot
+    brush = None
+    if glass in SIDE_TINTS:
+        brush = QColor(SIDE_TINTS[glass][0])
+        brush.setAlpha(SIDE_TINTS[glass][1])
+    ya = y0
+    if top:
+        ya = y0 + 15
+        _pane(p, x0, y0, x1, ya, brush)
+    la = x0 + (s if left else 0)
+    lb = x1 - (s if right else 0)
+    for on, a, b in ((left, x0, la), (right, lb, x1)):
+        if on:
+            _pane(p, a, ya, b, y1, brush)
+            _bars(p, a, ya, b, y1, 0, panes - 1)
+    if top:
+        p.setPen(_pen(INK, 2.0))
+        for on, x in ((left, la), (right, lb)):
+            if on:
+                p.drawLine(QPointF(x, y0), QPointF(x, ya))
+    if n == 2:
+        m = (la + lb) / 2
+        _leaf(p, la, ya, m, y1, style)
+        _leaf(p, m, ya, lb, y1, style)
+    else:
+        _leaf(p, la, ya, lb, y1, style)
+    zh = ya + (y1 - ya) * .56
+    p.setPen(_pen(ACCENT, 2.6))
+    if n == 2:
+        m = (la + lb) / 2
+        p.drawLine(QPointF(m - 5, zh), QPointF(m - 1.5, zh))
+        p.drawLine(QPointF(m + 1.5, zh), QPointF(m + 5, zh))
+    else:
+        p.drawLine(QPointF(lb - 9, zh), QPointF(lb - 3, zh))
 
 
 def door_pocket(p) -> None:

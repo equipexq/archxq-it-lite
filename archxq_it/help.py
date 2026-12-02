@@ -582,8 +582,21 @@ HELP: dict[str, tuple[str, str]] = {
         "the sun; it never turns the model."),
     "ground_level": (
         "Ground floor level",
-        "The height of the finished ground floor relative to the plot "
-        "datum (0.00). Usually 0.00, or a few steps up (e.g. 0.15)."),
+        "The height of the finished ground floor over the plot's datum "
+        "(0.00). On flat ground, 0.00 — or a raised floor, 0.10 to 1.00 "
+        "over the ground: under its outside walls the foundation walls go "
+        "down to the ground by themselves («Raised floor», just below)."),
+    # a RAISED FLOOR (#32, Sept — 01/12/2026, Pro)
+    "raised_floor": (
+        "Raised floor",
+        "The ground floor standing over the ground. <b>Auto</b>: under "
+        "every outside wall a concrete foundation wall goes down to the "
+        "ground and <b>Into the ground</b> (0.10) — or onto the strip "
+        "footing under it; the columns go down to their pad footings. "
+        "<b>Off</b>: none, the walls end at the floor slab.<br><br>"
+        "One wall without it (a porch's open side): select it, "
+        "<b>Foundation: Off</b> in the Library. The usual heights in one "
+        "click: Structure ▸ Footing, its Library «Raised floor»."),
     "documentation": (
         "Sheet defaults",
         "Paper, orientation and scale used when sheets are generated. Each "
@@ -773,6 +786,35 @@ HELP: dict[str, tuple[str, str]] = {
         "Double-click its card: its name and layers. <b>Import…</b> / "
         "<b>Export…</b>: your types to a file and back — another project, "
         "another PC."),
+    # P2 (29/11/2026): his own patterns, drawn in IngeTrazo
+    "yours_pattern": (
+        "My patterns",
+        "A pattern of your own — drawn in its window, or from a drawing in "
+        "IngeTrazo:<br><br>"
+        "<b>1.</b> Click <b>Add</b>: a blank cell. Draw in it with "
+        "<b>Line</b>, <b>Rectangle</b>, <b>Circle</b> and <b>Arc</b>; "
+        "<b>Select</b> to move (drag, arrows), <b>Erase</b> to take away. "
+        "The points snap to the cell's corners and middles, its "
+        "<b>Divisions</b> and what you drew (Shift: free). Ctrl+Z / Ctrl+Y: "
+        "undo and redo in the window. <b>Cell</b>: its size.<br><br>"
+        "<b>2.</b> Or in IngeTrazo, on any flat plane: a <b>rectangle</b> "
+        "— the cell, at its real size (a 30 cm cell = a 0.30 module) — and "
+        "the drawing inside it; select it all, then click <b>Add</b>: it "
+        "opens in the window, to go on drawing.<br><br>"
+        "<b>3.</b> Its window: <b>Bars</b> (every line a bar) or "
+        "<b>Pierced</b> (the closed shapes cut out of a sheet); the grid "
+        "(Square, Brick, Half up); a mirror (draw ½ or ¼); the bar's width "
+        "and the module. The checks say what to fix — a piece that would "
+        "fall is shown in red.<br><br>"
+        "It is kept in your library, for every project, and in this "
+        "project (the file opens on another PC with it). Your drawing "
+        "stays as it is.<br><br>"
+        "Double-click its card: edit it (its walls follow). Right-click "
+        "it: <b>Edit…</b>, <b>Rename…</b>, <b>Duplicate</b> (a copy to "
+        "change), <b>Export…</b> (this one alone), <b>Delete…</b>. A "
+        "pattern of ArchXQ's: right-click its card, <b>Duplicate as "
+        "mine…</b>. <b>Import…</b> / <b>Export…</b> below the cards: "
+        ".xqpat files with all of yours — to a colleague, another PC."),
     "yours_slab": (
         "Your slab types",
         "A slab type of your own — its layers (the floor finish, the "

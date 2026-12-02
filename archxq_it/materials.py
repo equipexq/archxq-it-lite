@@ -58,7 +58,10 @@ SLOTS = {
               ("rail", "Railing (posts, handrail)"), ("glass", "Railing glass"),
               ("lowwall", "Low wall")),
     "guard": (("lowwall", "Wall"), ("pier", "Piers"), ("cap", "Coping"),
-              ("rail", "Steel (posts, rails)"), ("glass", "Glass")),
+              ("rail", "Steel (posts, rails)"), ("glass", "Glass"),
+              # its PATTERN in a low wall (patternels.py, 29/11/2026): its
+              # own grey concrete until one is chosen
+              ("pattern", "Pattern")),
     # a street (streets.py): each part by the colour it is built with
     "street": (("asphalt", "Asphalt"), ("curb", "Curb"),
                ("walk", "Sidewalk"), ("paint", "Centre line")),
@@ -71,6 +74,8 @@ SLOTS = {
     "copy": (("all", "Copies"),),
     # a piece adopted as it is (shaped.py): its own look, until one is chosen
     "shaped": (("all", "Piece"),),
+    # a «Pattern panel» (patternface.py, P3 D6): its border and pattern
+    "panel": (("all", "Panel"),),
     "roof": (("cover", "Covering (tiles, sheets)"),
              ("parapet", "Parapet and gable walls"),
              ("gutter", "Gutter"), ("slab", "Slab (flat, hidden)")),
@@ -87,7 +92,8 @@ PLURAL = {"plot": "plots", "dig": "excavations", "fill": "fills",
           "stair": "stairs", "roof": "roofs", "guard": "low walls",
           "street": "streets", "paving": "pavings",
           "profile": "profiles", "copy": "copies",
-          "shaped": "adopted pieces", "opening": "doors and windows"}
+          "shaped": "adopted pieces", "opening": "doors and windows",
+          "panel": "pattern panels"}
 MAT_PREFIX = "ArchXQ · "
 #: kinds whose faces carry colours of their own on purpose (a door's glass
 #: and frame) — kept under a material. Ramps and stairs carry their plain
@@ -318,6 +324,35 @@ def _grid_of(w: dict | None) -> dict | None:
 
 
 def slots(kind: str, el_id: str | None, doc: dict) -> list:
+    """An element's parts (``_slots``) — and a wall built with a
+    FOUNDATION under it (#32, raised.py): «Foundation», its own."""
+    out = _slots(kind, el_id, doc)
+    if kind == "wall" and el_id and founded(el_id, doc):
+        out = list(out) + [("foundation", tr("Foundation"))]
+    return out
+
+
+def founded(el_id: str | None, doc: dict | None = None) -> bool:
+    """A wall built with a foundation under it (``structure.founded_now``:
+    the last build, or the document read again after a Ctrl+Z)."""
+    try:
+        from . import structure as _S
+    except ImportError:
+        return False
+    if not el_id:
+        return False
+    if doc is None:
+        return el_id in _S.FOUNDED
+    return _S.founded_now(doc, [el_id])
+
+
+def _is_foundation(color) -> bool:
+    from .structure import FOUNDATION_COLOR
+    return tuple(round(v, 3) for v in (color or ())[:3]) == \
+        tuple(round(v, 3) for v in FOUNDATION_COLOR[:3])
+
+
+def _slots(kind: str, el_id: str | None, doc: dict) -> list:
     """An element's parts — a wall with LAYERS (0.15.0): each layer, outside
     → inside; its core is the wall's own part («all»: «Use for all walls»
     still reaches it), each finish «L:<its id>»."""
@@ -362,6 +397,15 @@ def slots(kind: str, el_id: str | None, doc: dict) -> list:
         s = next((e for e in doc.get("structure") or []
                   if e.get("id") == el_id), None)
         ls = (s or {}).get("layers") or []
+        # PIERCED by a pattern (patternels.py, 29/11/2026 — Pro): built one
+        # solid — its top, its underside, its pattern
+        if s and s.get("pattern"):
+            try:
+                from .patternels import rec_of, slab_fits
+                if rec_of(s) is not None and slab_fits(s) is None:
+                    return list(SLOTS["slab"]) + [("pattern", "Pattern")]
+            except ImportError:
+                pass
         # a LIGHT-FRAMED core (joists — PLANO_PISOS_BARROTES): the core's
         # part, its insulation one of its own
         from .structure import slab_frame
@@ -929,7 +973,7 @@ DEFAULTS = {"stair": {"top": _EXPOSED, "side": _EXPOSED, "rail": _BRUSHED,
             "floor": {"top": _SMOOTH},
             # a stone sill: dark granite (the trim keeps its white)
             "opening": {"sill": {"lib": "misc/dark_granite.jpg"}},
-            "wall": {"all": _PLASTER},
+            "wall": {"all": _PLASTER, "foundation": _EXPOSED},
             "plot": {"top": _GRASS, "side": _GRAVEL},
             "dig": {"floor": _GRAVEL, "wall": _GRAVEL,
                     "water": {"lib": "water/pool_water.png"}},
@@ -948,6 +992,15 @@ def _is_water(color) -> bool:
         tuple(round(v, 3) for v in WATER_COLOR)
 
 
+#: a pattern's own colour (patternwall.PATTERN_COLOR — not imported: the
+#: Lite has no patterns)
+_PATTERN_RGB = (0.74, 0.72, 0.68)
+
+
+def _is_pattern(color) -> bool:
+    return tuple(round(v, 3) for v in (color or ())[:3]) == _PATTERN_RGB
+
+
 def _is_sheet(color) -> bool:
     from . import structure as S
     return tuple(round(v, 3) for v in (color or ())[:3]) == \
@@ -964,7 +1017,10 @@ def paint(scene, group, kind: str, el_id: str | None, doc: dict) -> None:
         return
     from core.materials import Material, register
     made = {}
-    parts = slots(kind, el_id, doc)
+    # (a wall's «Foundation» part, #32: painted by its colour, below —
+    # never one of the layers the faces are told apart by)
+    every = slots(kind, el_id, doc)
+    parts = [p for p in every if p[0] != "foundation"]
     # a CEILING (0.15.0): white board on both faces by default — the slabs'
     # «Use for all» (a floor's paving) never reaches it, its own choice does
     ceiling = kind == "slab" and any(
@@ -972,7 +1028,7 @@ def paint(scene, group, kind: str, el_id: str | None, doc: dict) -> None:
         for e in doc.get("structure") or [])
     if doc.get("materials"):
         own = ((doc["materials"].get("el") or {}).get(el_id or "") or {})
-        for part, _label in parts:
+        for part, _label in every:
             ref = own.get(part) if ceiling else resolve(doc, kind, el_id,
                                                          part)
             a = attrs(ref)
@@ -1038,7 +1094,8 @@ def paint(scene, group, kind: str, el_id: str | None, doc: dict) -> None:
     keep_own = kind in KEEP_OWN_COLOURS
     layer_part = None
     fallback = "all"
-    if kind == "slab" and parts != list(SLOTS["slab"]):
+    if kind == "slab" and [p for p in parts if p[0] != "pattern"] \
+            != list(SLOTS["slab"]):
         # a slab with layers: each face's layer by its colour; a finish
         # with nothing chosen: plaster under the core, the floor's on it
         from .structure import layer_of_color
@@ -1153,9 +1210,10 @@ def paint(scene, group, kind: str, el_id: str | None, doc: dict) -> None:
                 return "_treated"
             i = layer_of_color(color)
             return names[i] if i is not None and i < len(names) else None
-    if kind == "shaped":
+    if kind in ("shaped", "panel"):
         # a piece adopted as it is (shaped.py): it keeps its own look — a
         # material CHOSEN for it covers every face but the see-through ones
+        # (a «Pattern panel»: its border AND its pattern, one material)
         a = made.get("all")
         if a is not None:
             for f in group.mesh.faces:
@@ -1171,11 +1229,21 @@ def paint(scene, group, kind: str, el_id: str | None, doc: dict) -> None:
         # walls' «Use for all» and their default never reach it)
         from . import gridwall as GX
         for f in group.mesh.faces:
+            if _is_foundation(f.attrs.get("color")):
+                a = made.get("foundation")
+                if a is not None:
+                    f.attrs.update(a[1])
+                continue
             a = made.get(GX.part_of_color(f.attrs.get("color"), grid))
             if a is not None:
                 f.attrs.update(a[1])
         return
     for f in group.mesh.faces:
+        if kind == "wall" and _is_foundation(f.attrs.get("color")):
+            a = made.get("foundation")      # (#32: its foundation)
+            if a is not None:
+                f.attrs.update(a[1])
+            continue
         if layer_part is not None:
             part = layer_part(f.attrs.get("color"))
             if part is not None:
@@ -1223,6 +1291,11 @@ def paint(scene, group, kind: str, el_id: str | None, doc: dict) -> None:
                     part = None
             elif kind == "dig" and _is_water(f.attrs.get("color")):
                 part = "water"            # (a pool's water: its colour)
+            elif kind == "slab" and _is_pattern(f.attrs.get("color")):
+                # its PATTERN (patternels.py): its own grey until chosen
+                if "pattern" in made:
+                    f.attrs.update(made["pattern"][1])
+                continue
             elif kind in ("stair", "ramp", "guard"):
                 # its railing's parts, told by the colours they are built
                 # with; the glass keeps its own until one is chosen

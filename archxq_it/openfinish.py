@@ -37,7 +37,26 @@ HARDWARE = {"silver": (0.79, 0.80, 0.81, 1.0), "black": (0.07, 0.07, 0.08, 1.0),
             "bronze": (0.46, 0.34, 0.21, 1.0)}
 HANDLES = ("none", "lever", "knob", "pull")
 #: (six, planks, dutch: 04/11/2026, PLANO_PORTAS_JANELAS_CARTOES.md)
-LEAF_STYLES = ("solid", "panels", "half", "glass", "six", "planks", "dutch")
+#: (pattern: a frame round a pattern — a cobogó gate, a jali door; P3 D5,
+#: 30/11/2026 — its pattern in the record's ``pattern``, Pro)
+#: (shaker: one large recessed panel in a wide frame; hpanels: 3 lying
+#: panels; vpanels: 2 tall ones — #31 A4, 30/11/2026, Pro)
+LEAF_STYLES = ("solid", "panels", "half", "glass", "six", "planks", "dutch",
+               "pattern", "shaker", "hpanels", "vpanels")
+#: a «Panels» leaf's panels as picked (#31 A4): (columns, rows) — unset:
+#: 2 rows, 1 or 2 columns by its width, as ever
+PANELS_N = {2: (1, 2), 3: (1, 3), 4: (2, 2), 6: (2, 3)}
+
+
+def leaf_style(o: dict) -> str:
+    """The leaf's style as ``leaf`` builds it: «panels3» for a «Panels»
+    leaf of 3 (#31 A4)."""
+    s = o.get("leaf") if o.get("leaf") in LEAF_STYLES else "solid"
+    if s == "panels" and o.get("leaf_n") in PANELS_N:
+        return f"panels{o['leaf_n']}"
+    return s
+#: a pattern leaf's pattern when its record has none (a card's)
+LEAF_PAT_DEFAULT = "cobogo.square"
 HANDLE_Z = 1.05          # m over the floor, a door's handle
 #: a window's GLAZING BARS, per leaf (0…BARS_MAX each way)
 BARS_MAX = 6
@@ -71,6 +90,142 @@ def top_light(o: dict) -> float:
         return 0.0
     keep = TOP_KEEP_DOOR if o.get("kind") == "door" else TOP_KEEP_WINDOW
     return th if th >= TOP_MIN and h - th >= keep else 0.0
+
+
+# ---- SIDELIGHTS (#31, Drazen — 30/11/2026, Pro): fixed glass beside a
+# door's leaf, a mullion between. The opening («w») is the whole unit; the
+# leaf is what the sidelights leave — adding them keeps the leaf's width and
+# the opening grows (ui._door_sides_grown)
+SIDES = ("none", "left", "right", "both")
+SIDE_W_MIN, SIDE_W_MAX, SIDE_W_DEFAULT = 0.25, 1.00, 0.40
+SIDE_N_MAX = 4
+SIDE_KICK_MAX = 0.90
+#: the leaf's clear width (between its jambs) a sidelight never eats into
+#: (a 0.60 door's)
+LEAF_MIN = 0.50
+#: a TOP LIGHT's panes (#31 A2): «aligned» — a bar over each mullion (its
+#: sidelights', a pair's meeting line) — or 1…TOP_N_MAX equal ones
+TOP_N_MAX = 4
+#: the GLASS (#31 A3, 30/11/2026): see-through, «opaque» (shown «Frosted»:
+#: the same pane, its right name — an old file reads the same) or a TINT,
+#: the curtain wall's colours (Pro)
+GLASS_KEYS = ("clear", "opaque", "grey", "bronze", "green")
+GLASS_TINTS = {"grey": (0.45, 0.48, 0.50, 0.38),
+               "bronze": (0.55, 0.45, 0.35, 0.35),
+               "green": (0.45, 0.66, 0.60, 0.32)}
+
+
+def top_n(o: dict):
+    """A top light's panes: «aligned» or 1…TOP_N_MAX — unset: aligned
+    over a door's sidelights, else one."""
+    v = o.get("top_n")
+    if v == "aligned":
+        return "aligned"
+    if v in (None, "") and o.get("kind", "door") == "door" \
+            and any(_wanted_sides(o)):
+        return "aligned"
+    try:
+        k = int(v or 1)
+    except (TypeError, ValueError):
+        k = 1
+    return min(max(k, 1), TOP_N_MAX)
+
+
+def top_bars(o: dict, a: float, b: float, f: float) -> list:
+    """The bars splitting a top light a..b (its glass between the jambs),
+    [(s0, s1)…] left to right — none: one pane."""
+    v = top_n(o)
+    if v == "aligned":
+        out = []
+        lw, rw = sides_of(o, f) if o.get("kind", "door") == "door" \
+            else (0.0, 0.0)
+        la, lb = a, b
+        if lw:
+            out.append((a + lw, a + lw + f))
+            la = a + lw + f
+        if rw:
+            out.append((b - rw - f, b - rw))
+            lb = b - rw - f
+        if o.get("kind", "door") == "door" \
+                and (o.get("op") or "swing") == "swing" \
+                and int(o.get("leaves", 1) or 1) == 2:
+            m = (la + lb) / 2                 # over a pair's meeting line
+            out.append((m - f / 2, m + f / 2))
+        return sorted(out)
+    k = v
+    if k <= 1 or (b - a - (k - 1) * f) / k < 0.10:
+        return []
+    pw = (b - a - (k - 1) * f) / k
+    return [(a + i * pw + (i - 1) * f, a + i * (pw + f))
+            for i in range(1, k)]
+
+
+def sided(o: dict) -> bool:
+    """A door that takes sidelights: a swing door (one leaf or two, square
+    top) or a glazed sliding one — not a garage door, a shopfront, an
+    arched door, a pocket door or a sliding one running into the wall."""
+    op = o.get("op") or "swing"
+    if op == "swing":
+        return o.get("top", "square") != "arched"
+    return op == "sliding" and o.get("leaf") == "glass"
+
+
+def side_width(o: dict) -> float:
+    try:
+        w = float(o.get("side_w") or SIDE_W_DEFAULT)
+    except (TypeError, ValueError):
+        w = SIDE_W_DEFAULT
+    return min(max(w, SIDE_W_MIN), SIDE_W_MAX)
+
+
+def side_panes(o: dict) -> int:
+    try:
+        k = int(o.get("side_n") or 1)
+    except (TypeError, ValueError):
+        k = 1
+    return min(max(k, 1), SIDE_N_MAX)
+
+
+def side_kick(o: dict) -> float:
+    """A sidelight's solid base under its glass (0: just its frame)."""
+    try:
+        k = float(o.get("side_kick") or 0.0)
+    except (TypeError, ValueError):
+        k = 0.0
+    return min(max(k, 0.0), SIDE_KICK_MAX)
+
+
+def _wanted_sides(o: dict) -> tuple:
+    s = o.get("side")
+    if s not in SIDES[1:] or not sided(o):
+        return 0.0, 0.0
+    w = side_width(o)
+    return (w if s in ("left", "both") else 0.0,
+            w if s in ("right", "both") else 0.0)
+
+
+def sides_of(o: dict, f: float) -> tuple:
+    """(left, right) sidelight glass widths AS BUILT — 0: none. ``f``: the
+    frame's face width (a jamb, a mullion). None where the leaf would be
+    narrower than LEAF_MIN (an opening made narrow after)."""
+    if o.get("kind", "door") != "door":
+        return 0.0, 0.0
+    lw, rw = _wanted_sides(o)
+    if not (lw or rw):
+        return 0.0, 0.0
+    try:
+        w = float(o["w"])
+    except (TypeError, ValueError, KeyError):
+        return 0.0, 0.0
+    leaf = w - 2 * f - (lw + f if lw else 0.0) - (rw + f if rw else 0.0)
+    return (lw, rw) if leaf >= LEAF_MIN - 1e-6 else (0.0, 0.0)
+
+
+def side_room(o: dict, f: float, built: bool = False) -> tuple:
+    """What the sidelights take of the opening on each side (glass +
+    mullion) — as built, or as asked (``built`` False)."""
+    lw, rw = sides_of(o, f) if built else _wanted_sides(o)
+    return (lw + f if lw else 0.0, rw + f if rw else 0.0)
 
 
 def leaf_shares(o: dict, k: int) -> list:
@@ -155,6 +310,23 @@ def keys_of(o: dict) -> dict:
             th = 0.0
         if th > 0.0 and o.get("op") not in ("shop", "garage"):
             out["top_h"] = th
+            v = o.get("top_n")                # its panes (#31 A2)
+            if v == "aligned":
+                out["top_n"] = v
+            elif isinstance(v, (int, float)) and not isinstance(v, bool) \
+                    and 1 <= int(v) <= TOP_N_MAX:
+                out["top_n"] = int(v)
+    if o.get("kind") == "door" and o.get("leaf") == "panels" \
+            and o.get("leaf_n") in PANELS_N:     # its panels (#31 A4)
+        out["leaf_n"] = o["leaf_n"]
+    if o.get("kind") == "door" and o.get("side") in SIDES[1:] \
+            and sided(o):                  # its sidelights (#31)
+        out["side"] = o["side"]
+        out["side_w"] = round(side_width(o), 3)
+        if side_panes(o) > 1:
+            out["side_n"] = side_panes(o)
+        if side_kick(o) > 0.0:
+            out["side_kick"] = round(side_kick(o), 3)
     if o.get("kind") == "window" and o.get("op") == "casement":
         for i in range(1, 7):
             try:
@@ -217,11 +389,24 @@ def handle(F, s, c_face, side: float, zh: float, kind: str, color,
     return out
 
 
-def leaf(F, a, b, c0, c1, za, zb, style: str, color, glass_color) -> list:
+def leaf_pat(o: dict) -> dict | None:
+    """A door's leaf PATTERN as built (P3 D5): its record's ``pattern``, or
+    the default one — None: not a pattern leaf."""
+    if o.get("leaf") != "pattern":
+        return None
+    p = o.get("pattern")
+    return dict(p) if isinstance(p, dict) and p.get("id") \
+        else {"id": LEAF_PAT_DEFAULT}
+
+
+def leaf(F, a, b, c0, c1, za, zb, style: str, color, glass_color,
+         pat: dict | None = None) -> list:
     """A door's SOLID leaf a..b × c0..c1 × za..zb in frame ``F``: plain (a
     box), PANELS (raised 4 mm on each face, 1 mm into the leaf — 2 rows, 1
-    or 2 columns) or HALF glass (the top half a glass pane in a timber
-    frame)."""
+    or 2 columns), HALF glass (the top half a glass pane in a timber
+    frame) or a PATTERN (``pat``) in a frame."""
+    if style == "pattern":
+        return _pattern_leaf(F, a, b, c0, c1, za, zb, color, pat)
     if style == "half":
         H, m = zb - za, min(0.12, (b - a) / 4)
         g0, g1 = za + H * 0.48, zb - m
@@ -234,10 +419,15 @@ def leaf(F, a, b, c0, c1, za, zb, style: str, color, glass_color) -> list:
                     g0 - 0.005, g1 + 0.005, glass_color))
     if style == "dutch":
         return _dutch(F, a, b, c0, c1, za, zb, color)
+    if style == "shaker":
+        return _shaker(F, a, b, c0, c1, za, zb, color)
+    k = 0
+    if style.startswith("panels") and style[6:].isdigit():
+        k, style = int(style[6:]), "panels"
     if style == "planks":
         return _planks(F, a, b, c0, c1, za, zb, color)
     out = F(a, b, c0, c1, za, zb, color)
-    if style not in ("panels", "six"):
+    if style not in ("panels", "six", "hpanels", "vpanels"):
         return out
     W, H = b - a, zb - za
     m = min(0.11, W / 5)
@@ -250,12 +440,81 @@ def leaf(F, a, b, c0, c1, za, zb, style: str, color, glass_color) -> list:
         z2 = za + H * 0.68
         rows = ((za + m * 1.2, z1 - m / 2), (z1 + m / 2, z2 - m / 2),
                 (z2 + m / 2, zb - m))
+    grid = {"hpanels": (1, 3), "vpanels": (2, 1)}.get(style) \
+        or PANELS_N.get(k)
+    if grid:                                # (#31 A4)
+        cols, nr = grid
+        pw = (W - m * (cols + 1)) / cols
+        z0, z1 = za + m * 1.6, zb - m
+        ph = (z1 - z0 - m * (nr - 1)) / nr
+        rows = tuple((z0 + j * (ph + m), z0 + j * (ph + m) + ph)
+                     for j in range(nr))
     for i in range(cols):
         s0 = a + m + i * (pw + m)
         for z0, z1 in rows:
             out += F(s0, s0 + pw, c1 - 0.001, c1 + 0.004, z0, z1, color)
             out += F(s0, s0 + pw, c0 - 0.004, c0 + 0.001, z0, z1, color)
     return out
+
+
+def _pattern_leaf(F, a, b, c0, c1, za, zb, color, pat) -> list:
+    """A PATTERN leaf (P3 D5, 30/11/2026 — a cobogó gate, a jali door, a
+    screen door): stiles and rails round a pattern panel, the bottom rail
+    the taller; the panel in the clear between them, 1 mm into them, a
+    little thinner than the leaf (centred). The Lite (no patterns), or a
+    pattern unknown: a thin plain panel there."""
+    W, H = b - a, zb - za
+    m = min(0.07, W / 6, H / 8)
+    mb = min(m * 1.6, H / 6)
+    out = (F(a, a + m, c0, c1, za, zb, color)
+           + F(b - m, b, c0, c1, za, zb, color)
+           + F(a + m - 0.001, b - m + 0.001, c0, c1, za, za + mb, color)
+           + F(a + m - 0.001, b - m + 0.001, c0, c1, zb - m, zb, color))
+    s0, s1, z0, z1 = a + m - 0.001, b - m + 0.001, za + mb - 0.001, \
+        zb - m + 0.001
+    if s1 - s0 < 0.02 or z1 - z0 < 0.02:
+        return out
+    cm, ht = (c0 + c1) / 2, (c1 - c0) * 0.30
+    got = []
+    try:
+        from . import patterns as PT
+        from . import patternwall as PW
+        from shapely.geometry import box
+        rec = PW.clean(dict(pat or {"id": LEAF_PAT_DEFAULT}))
+        if rec is None or PT.get(rec["id"]) is None:
+            rec = PW.clean({"id": LEAF_PAT_DEFAULT})
+        if rec is not None and PT.get(rec["id"]) is not None:
+            sol = PW.solid({"pattern": rec}, box(s0, z0, s1, z1),
+                           origin=(s0, z0), cells=[(s0, s1, z0, z1)])
+            p0, u, n = F.p0, F.u, F.n
+
+            def P(s, c, z):
+                return (p0[0] + u[0] * s + n[0] * c,
+                        p0[1] + u[1] * s + n[1] * c, z)
+
+            def out_dir(ds, dz, dc):
+                return (u[0] * ds + n[0] * dc, u[1] * ds + n[1] * dc, dz)
+            got = PT.tile_faces(sol, P, out_dir, cm - ht, cm + ht,
+                                tuple(rec.get("color") or color))
+    except ImportError:                 # (the Lite: no patterns)
+        got = []
+    if not got:
+        got = F(s0, s1, cm - 0.004, cm + 0.004, z0, z1, color)
+    return out + got
+
+
+def _shaker(F, a, b, c0, c1, za, zb, color) -> list:
+    """SHAKER (#31 A4): one large panel recessed 6 mm on each face, in a
+    wide frame — its rails and stiles the leaf's whole depth."""
+    W = b - a
+    m = min(0.14, W / 4)
+    mb = min(m * 1.5, (zb - za) / 4)
+    r = min(0.006, (c1 - c0) / 4)
+    return (F(a, a + m, c0, c1, za, zb, color)
+            + F(b - m, b, c0, c1, za, zb, color)
+            + F(a + m, b - m, c0, c1, za, za + mb, color)
+            + F(a + m, b - m, c0, c1, zb - m, zb, color)
+            + F(a + m, b - m, c0 + r, c1 - r, za + mb, zb - m, color))
 
 
 def _dutch(F, a, b, c0, c1, za, zb, color) -> list:

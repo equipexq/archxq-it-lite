@@ -49,11 +49,16 @@ YOURS = N_("Your types")
 #: not here has one (no chips)
 CATS = {
     "door": ((N_("Hinged"), ("swing", "panelled", "six", "half", "french",
-                             "plank", "dutch", "transom", "arched")),
+                             "plank", "dutch", "transom", "arched",
+                             "jali")),
              (N_("Double"), ("double", "double_panelled", "french2",
-                             "barn2")),
+                             "barn2", "gate")),
              (N_("Sliding"), ("sliding", "sliding2", "pocket", "barn",
-                              "glass")),
+                              "glass", "screen")),
+             # (#31, 30/11/2026 — Pro)
+             (N_("With sidelights"), ("side_right", "side_left", "side_both",
+                                      "side_both_top", "side_planks",
+                                      "side_panelled", "side_double")),
              (N_("Shop & garage"), ("shop", "garage", "rollup", "tilt"))),
     "window": ((N_("Sliding"), ("sliding", "sliding3", "sliding4", "slide_top",
                                 "louvred3", "louvred6")),
@@ -74,7 +79,8 @@ CATS = {
              (N_("Wood"), ("boards_v", "boards_h")),
              (N_("Glass"), ("curtain", "gw_industrial", "gw_full", "gw_office",
                             "gw_storefront", "gw_living", "gw_partition",
-                            "gw_vent",
+                            "gw_vent", "gw_jali", "gw_staggered",
+                            "gw_staggered_panels",
                             "glass_block")),
              # (markets.py — ready types of the US, Europe, the UK)
              (N_("By market"), ("m_us2x4", "m_us2x6", "m_usint",
@@ -83,7 +89,7 @@ CATS = {
     "slab": ((N_("Structure"), ("s12", "s15", "s20")),
              (N_("Floors"), ("tiles", "timber")),
              (N_("Roof"), ("roofslab",)),
-             (N_("Ceiling"), ("ceiling",)),
+             (N_("Ceiling"), ("ceiling", "pergola")),
              # (markets.py — floors on joists of the US, Europe; 4b)
              (N_("By market"), ("f_fus2x10", "f_feutimber", "f_fsteel",
                                 "f_fraised"))),
@@ -120,6 +126,22 @@ CATS = {
              (N_("Fences"), ("post", "hedge", "railing", "baluster")),
              (N_("From the model"), ("mine",))),
 }
+# Tools ▸ Patterns (patterns.py — Pro): the families as categories
+CATS["pattern"] = tuple(
+    (name, ()) for name in (N_("Islamic stars"), N_("Kumiko"), N_("Cobogó"),
+                            N_("Geometric"), N_("Organic"),
+                            N_("Perforated"), N_("Slats and waves")))
+DEFAULTS["pattern"] = ("none", "cobogo.circle", "cobogo.leaf",
+                       "islamic.488.67.5", "kumiko.asanoha", "geo.honeycomb",
+                       "perf.round_staggered", "slats.vertical")
+try:
+    from . import patterns as _PAT
+    CATS["pattern"] = tuple(
+        (name, tuple(p["id"] for p in _PAT.of_family(fam)))
+        for (name, _e), (fam, _l) in zip(CATS["pattern"], _PAT.FAMILIES))
+    CATS["pattern"] = ((N_("None"), ("none",)),) + CATS["pattern"]
+except ImportError:
+    pass
 try:                          # the big library's families (the Lite has none)
     from . import mouldings as _MOULD
     CATS["profile"] = _MOULD.categories(CATS["profile"])

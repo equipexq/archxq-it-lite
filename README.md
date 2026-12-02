@@ -30,6 +30,10 @@ German.
 - **Columns** — one by one, in a row (by count or spacing) or in a grid;
   nine insertion points; their faces snap to the walls, the plot and the
   other columns.
+- **Objects — 8 000 free 3D pieces of furniture and interiors** (Tools ▸
+  Objects): sofas, chairs, tables, beds, lamps, rugs, plants and more,
+  real products at real size, found by room, family and type and placed
+  with one click (models: Amazon Berkeley Objects — Amazon.com, CC BY 4.0).
 - **Plan view and elevations**, and **a picture as a level's reference**
   to trace a plan over it.
 - **Help on every card**: right-click a library card for how to use it,

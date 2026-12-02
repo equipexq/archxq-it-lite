@@ -289,19 +289,26 @@ class ProjectDialog(QDialog):
         lay.addWidget(self.tabs.bar)
         lay.addWidget(L.rule())
 
-        def page(widget, title, key):
+        def page(widget, title, key, more=()):
             pg, pl = L.page()
             fold = L.Fold(title, f"project.{key}")
             fold.box.addWidget(widget)
             pl.addWidget(fold)
+            for t, k, wd in more:        # (its other folds, one under one)
+                f2 = L.Fold(t, f"project.{k}")
+                f2.box.addWidget(wd)
+                pl.addWidget(f2)
             pl.addStretch(1)
             return pg
         proj = self._project_tab()
         levels_tab = self._levels_tab()
+        more = ()
         if not self.is_new:
             self.proj_form.addRow("Ground floor level",
                                   _with_help(self.f_ground, "ground_level"))
-        self.tabs.addTab(page(proj, "The project", "about"), "Project",
+            # a RAISED FLOOR (#32, Sept — the Pro): its foundation
+            more = (("Raised floor", "raised", self._raised_box(doc)),)
+        self.tabs.addTab(page(proj, "The project", "about", more), "Project",
                          "geometry")
         if self.is_new:
             # levels are set up here once; after that they live in the
@@ -380,6 +387,66 @@ class ProjectDialog(QDialog):
         self.f_north.setValue(float(p["north_deg"]))
         form.addRow("North", _with_help(self.f_north, "north"))
         return w
+
+    def _raised_box(self, doc: dict) -> QWidget:
+        """«Raised floor» (#32, PLANO_PISO_ELEVADO.md D4): how high the
+        ground floor stands over the ground, read live from «Ground floor
+        level»; the foundation under the outside walls going down to the
+        ground by itself (Auto) or not; how far into it. The Pro's — the
+        Lite shows it, greyed."""
+        from . import look as L
+        w = QWidget()
+        form = QFormLayout(w)
+        p = self.project
+        self._span = None
+        try:
+            from . import raised as RZ
+            self._span = RZ.ground_span(doc)
+        except Exception:  # noqa: BLE001 — a Lite, a bad plot: no reading
+            self._span = None
+        self.f_over = QLabel()
+        form.addRow("Ground floor", self.f_over)
+        self.f_fd = L.chips((("auto", "Auto — down to the ground"),
+                             ("off", "Off")),
+                            p.get("foundation", "auto") or "auto")
+        form.addRow("Foundation under the outside walls",
+                    _with_help(self.f_fd, "raised_floor"))
+        self.f_sink = _metres(float(p.get("fd_sink", 0.10) or 0.0),
+                              0.0, 1.5, 0.05)
+        self.f_sink.setToolTip("How far the foundation goes into the ground "
+                               "(0.10: as a low wall standing on it)")
+        form.addRow("Into the ground", self.f_sink)
+        self.f_fd.currentIndexChanged.connect(
+            lambda _i: self.f_sink.setEnabled(self.f_fd.currentData()
+                                              != "off"))
+        self.f_sink.setEnabled(self.f_fd.currentData() != "off")
+        self.f_ground.valueChanged.connect(lambda _v: self._show_over())
+        self._show_over()
+        if edition.lite():
+            for x in (self.f_fd, self.f_sink):
+                x.setEnabled(False)
+            form.addRow("", L.hint("ArchXQ IT Pro: the foundation goes "
+                                   "down to the ground by itself"))
+        return w
+
+    def _show_over(self) -> None:
+        """«0.50 over the ground» — the ground floor's finished floor over
+        the ground under its outside walls (lowest and highest)."""
+        span = getattr(self, "_span", None)
+        if span is None:
+            self.f_over.setText(tr("No outside walls on it yet"))
+            return
+        g = float(self.f_ground.value())
+        lo, hi = g - span[1], g - span[0]
+        if hi <= 0.001:
+            self.f_over.setText(tr("On the ground"))
+        elif hi - lo < 0.005:
+            self.f_over.setText(tr("{h} over the ground",
+                                   h=compat.fmt_len(hi)))
+        else:
+            self.f_over.setText(tr("{lo} to {hi} over the ground",
+                                   lo=compat.fmt_len(max(lo, 0.0)),
+                                   hi=compat.fmt_len(hi)))
 
     def _levels_tab(self) -> QWidget:
         w = QWidget()
@@ -618,6 +685,9 @@ class ProjectDialog(QDialog):
         p["units"] = raw_text(self.f_units)
         p["north_deg"] = round(self.f_north.value(), 1)
         p["ground_level"] = round(self.f_ground.value(), 3)
+        if hasattr(self, "f_fd"):               # (#32: an edit's)
+            p["foundation"] = self.f_fd.currentData() or "auto"
+            p["fd_sink"] = round(self.f_sink.value(), 3)
         p["paper"] = raw_text(self.f_paper)
         p["orientation"] = raw_text(self.f_orient)
         p["scale"] = raw_text(self.f_scale)
@@ -2863,7 +2933,8 @@ class WallDialog(QDialog):
                   c["cw_frame"], "Frame")
             chips(form, "cw_glass_c", (("blue", "Blue"), ("clear", "Clear"),
                                        ("green", "Green"), ("grey", "Grey"),
-                                       ("bronze", "Bronze")),
+                                       ("bronze", "Bronze"),
+                                       ("frosted", "Frosted")),
                   c["cw_glass_c"], "Tint")
             chips(form, "cw_band_c", (("dark", "Dark"), ("black", "Black"),
                                       ("grey", "Grey"), ("white", "White"),
@@ -5596,7 +5667,8 @@ class OpeningDialog(QDialog):
             was = self.op.get("leaf")
             if o["op"] == self.op.get("op") and (
                     (o["leaf"] == "solid" and was in ("panels", "half", "six",
-                                                      "planks", "dutch"))
+                                                      "planks", "dutch",
+                                                      "pattern"))
                     or (o["op"] == "swing" and was == "glass")):
                 o["leaf"] = was
             from .structure import door_leaves

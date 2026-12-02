@@ -76,12 +76,23 @@ def load(code: str) -> dict:
             if isinstance(k, str) and isinstance(v, str) and v.strip()}
 
 
+#: a word that means two things («Columns»: a building's columns, a grid's
+#: columns of panes) — its other meaning keyed «@<context>:<text>»
+#: (29/11/2026); a widget in that context says so by its property
+#: ``axq_ctx`` (or one of its parents does)
+CTX_PROP = "axq_ctx"
+_CTX_TEXTS: set = set()
+
+
 def start(code: str | None = None) -> str:
     """Read the language and its catalogue — once, as ArchXQ starts (and
     in tests, with a code)."""
     global _lang, _cat
     _lang = resolve() if code is None else code
     _cat = load(_lang)
+    _CTX_TEXTS.clear()
+    _CTX_TEXTS.update(k.split(":", 1)[1] for k in _cat
+                      if k.startswith("@") and ":" in k)
     _done.clear()
     for v in _cat.values():
         _done.update(p.strip() for p in _JOINTS.split(v))
@@ -141,6 +152,30 @@ def _t(s: str) -> str | None:
     return v
 
 
+def _in_context(w, s: str) -> str | None:
+    """``s`` in the other meaning its context gives it (``CTX_PROP`` on
+    the widget or a parent) — None: none."""
+    st = (s or "").strip()
+    if st not in _CTX_TEXTS:
+        return None
+    k = 0
+    while w is not None and k < 40:
+        c = w.property(CTX_PROP)
+        if c:
+            v = _cat.get(f"@{c}:{st}")
+            return None if v is None else s.replace(st, v)
+        w, k = w.parentWidget(), k + 1
+    return None
+
+
+def tr_in(context: str, text: str) -> str:
+    """``text`` in that context's meaning (``@context:text``), else as
+    ``tr``."""
+    if _lang is None:
+        start()
+    return _cat.get(f"@{context}:{text}") or tr(text)
+
+
 def translate_widget(w) -> None:
     """Its texts swapped for their translation (exact matches only)."""
     from PySide6.QtWidgets import (QAbstractButton, QComboBox, QGroupBox,
@@ -153,7 +188,7 @@ def translate_widget(w) -> None:
                 put(v)
         if isinstance(w, (QAbstractButton, QLabel)):
             s = w.text()
-            v = tr_parts(s)
+            v = _in_context(w, s) or tr_parts(s)
             if v != s:
                 w.setText(v)
             w.setProperty(_PROP, v)       # (seen: a repaint skips it)

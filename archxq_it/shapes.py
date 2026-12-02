@@ -50,6 +50,8 @@ MIN_FOOT = 0.01         # m — a round / an oval at least this over the floor
 def shape_of(o: dict) -> str:
     """Its shape — the rectangle for a door, a shopfront, anything else."""
     s = o.get("shape")
+    if s == "poly" and o.get("kind") == "void" and o.get("pts"):
+        return "poly"                   # (a wall pattern's: ``outline``)
     if s not in SHAPES or o.get("kind") not in ("window", "void") \
             or o.get("op") == "shop":
         return "rect"
@@ -109,6 +111,13 @@ def outline(o: dict, z0: float, steps: int = STEPS) -> list | None:
     s = shape_of(o)
     if s == "rect":
         return None
+    if s == "poly":
+        # a PIERCED wall pattern's void under a sloped / shaped top (P3 D2,
+        # 30/11/2026 — patternwall.rects): its outline as given, off its
+        # centre and sill. Never stored, never in the window: not in SHAPES
+        zs = z0 + float(o.get("sill", 0.0))
+        sc = float(o["pos"])
+        return [(sc + float(ds), zs + float(dz)) for ds, dz in o["pts"]]
     w, h = float(o["w"]), float(o["h"])
     sc = float(o["pos"])
     s0, s1 = sc - w / 2, sc + w / 2

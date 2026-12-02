@@ -48,12 +48,12 @@ FIT_SHRINK = 0.01
 TOP_GAP = 0.01
 ROUND_SEGS = 24         # a round column's sides
 TYPES = ("column", "beam", "slab", "footing", "roof", "ramp", "stair",
-         "guard", "glazing", "street", "profile", "copy", "shaped")
+         "guard", "glazing", "street", "profile", "copy", "shaped", "panel")
 LABEL = {"column": "Column", "beam": "Beam", "slab": "Slab",
          "footing": "Footing", "wall": "Wall", "roof": "Roof",
          "ramp": "Ramp", "stair": "Stair", "guard": "Low wall",
          "glazing": "Grid", "street": "Street", "profile": "Profile",
-         "copy": "Copies", "shaped": "Adopted"}
+         "copy": "Copies", "shaped": "Adopted", "panel": "Pattern panel"}
 
 
 # ---- levels ------------------------------------------------------------------------
@@ -148,14 +148,14 @@ def footing_ground(doc: dict, info: dict, lid: str, f: dict) -> float | None:
     the other two 1.5 m up, out of the ground). A strip all along in a pit
     whose floor slopes: the lowest of it — level, never out of the floor."""
     if f.get("kind") != "strip":
-        return ground_under(doc, info, lid, (float(f["x"]), float(f["y"])),
+        return ground_below(doc, info, lid, (float(f["x"]), float(f["y"])),
                             edge=True)
     a, b = f["a"], f["b"]
-    mid = ground_under(doc, info, lid,
+    mid = ground_below(doc, info, lid,
                        ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), edge=True)
     if mid is None or f.get("m"):
         return mid
-    gs = [ground_under(doc, info, lid, (a[0] + (b[0] - a[0]) * k / 8,
+    gs = [ground_below(doc, info, lid, (a[0] + (b[0] - a[0]) * k / 8,
                                         a[1] + (b[1] - a[1]) * k / 8),
                        edge=True) for k in range(9)]
     return mid if any(g is None for g in gs) else min(gs)
@@ -188,6 +188,192 @@ def ground_under(doc: dict, info: dict, lid: str, p,
     return low
 
 
+# ---- a RAISED FLOOR (#32, Sept — PLANO_PISO_ELEVADO.md, his OK 01/12/2026) ---------
+#: m the foundation goes into the ground by default (as a low wall «on: auto»
+#: does — guards.GROUND_SINK): never a face in the ground's plane
+FD_SINK = 0.10
+FD_SINK_MAX = 1.5
+#: m — the ground this far under a floor's underside, or more, is «below»
+FD_MIN = 0.001
+_GROUND_MEMO: dict = {}
+#: the colour a FOUNDATION WALL is built with (raised.py) — its material
+#: part «Foundation» (materials.paint); concrete grey for the eye
+FOUNDATION_COLOR = (0.63, 0.63, 0.61, 1.0)
+#: the walls built with a foundation under them, at the last build (their
+#: Material tab shows the part) — read afresh at each build, as W.SUNK
+FOUNDED: set = set()
+
+
+def foundations_of(doc: dict, elevations) -> dict:
+    """{wall id: (level id, bottom, top, its plan pieces)} — every raised
+    floor's foundation wall (#32) as ``build`` makes it: the quantities,
+    the IFC tags. {}: none (the Lite, «Foundation: Off», on the ground)."""
+    if not raised_on(doc):
+        return {}
+    info = levels_info(doc, elevations)
+    struct = doc.get("structure") or []
+    walls = doc.get("walls") or []
+    cuts, out = None, {}
+    for lid, li in info.items():
+        mine = [w for w in walls if w["level"] == lid]
+        if not mine:
+            continue
+        plans, _found = W.corners(mine)
+        lv_slabs = [e for e in struct if e["level"] == lid
+                    and e["type"] == "slab" and why_not(e) is None
+                    and not e.get("block") and not e.get("ceiling")]
+        if cuts is None:
+            cuts = flight_cuts(doc, elevations)
+        drops = wall_drops(_drop_walls(mine), plans, lv_slabs, li["slab"],
+                           _depth_under(doc, info, lid),
+                           slab_openings(struct, lid, cuts),
+                           _has_below(info, lid))
+        for wid, (bot, top) in _foundations(doc, info, lid, mine, plans,
+                                            drops, struct).items():
+            out[wid] = (lid, bot, top, plans.get(wid) or ())
+    return out
+
+
+_FD_SEEN = [None]
+#: the parts of the document ``founded_now`` read last — themselves, not a
+#: copy: the same objects are the same document, FOUNDED holds for it. (In
+#: a build every wall face asks — materials.wall_face_mat, the joints —
+#: and each read the whole document again: +30 % on his corporate
+#: building, with no foundation in it; verificação 0.31.0, V9, 01/12/2026)
+_FD_PARTS = [None]
+
+
+def _fd_parts(doc: dict) -> tuple:
+    return tuple(doc.get(k) for k in ("walls", "project", "plot", "digs",
+                                      "pavings", "levels", "structure"))
+
+
+def _fd_key(doc: dict) -> int:
+    return hash(repr((doc.get("walls"), doc.get("project"), doc.get("plot"),
+                      doc.get("digs"), doc.get("pavings"), doc.get("levels"),
+                      [e for e in doc.get("structure") or ()
+                       if e.get("type") in ("footing", "slab")])))
+
+
+def founded_now(doc: dict, ids) -> bool:
+    """Any of the walls ``ids`` on a foundation wall: ``FOUNDED`` (the last
+    build), read again from the document when it is not there and the
+    walls, the ground or the levels changed since — a Ctrl+Z puts them back
+    without a build (the «Foundation» part, the material part)."""
+    ids = {i for i in ids or () if i}
+    if not ids or not raised_on(doc):
+        return False
+    # (the document first, FOUNDED after: a Ctrl+Y that took a wall's
+    # foundation away left it in FOUNDED — its Material tab still offered
+    # «Foundation»; verificação 0.31.0, V4, 01/12/2026)
+    parts = _fd_parts(doc)
+    last = _FD_PARTS[0]
+    if last is not None and all(a is b for a, b in zip(last, parts)):
+        return bool(ids & FOUNDED)    # the very document read last
+    _FD_PARTS[0] = parts
+    key = _fd_key(doc)
+    if key == _FD_SEEN[0]:
+        return bool(ids & FOUNDED)
+    _FD_SEEN[0] = key
+    from . import model as M
+    try:
+        fd = foundations_of(doc, M.elevations)
+    except Exception:  # noqa: BLE001 — none then, never in the way
+        return False
+    FOUNDED.difference_update(w["id"] for w in doc.get("walls") or ())
+    FOUNDED.update(fd)
+    return bool(ids & FOUNDED)
+
+def _foundations(doc, info, lid, mine, plans, drops, struct) -> dict:
+    """``raised.foundations`` (the Pro's — a Lite has no raised.py: none)."""
+    if not mine or not raised_on(doc):
+        return {}
+    try:
+        from . import raised as RZ
+    except ImportError:
+        return {}
+    foots = [e for e in struct if e["level"] == lid
+             and e["type"] == "footing" and why_not(e) is None]
+    try:
+        return RZ.foundations(doc, info, lid, mine, plans, drops, foots)
+    except Exception:  # noqa: BLE001 — the walls as before, never broken
+        import traceback
+        traceback.print_exc()
+        return {}
+
+
+def with_foundation(faces: list, pieces, fd, wall_foot: float) -> list:
+    """A wall's faces with its foundation under it (``fd`` = (bottom,
+    top)): where it meets the wall's foot, one solid (neither face in
+    that plane kept)."""
+    from . import raised as RZ
+    bot, top = fd
+    merged = abs(top - wall_foot) < 1e-6
+    if merged:
+        faces, gone = RZ.drop_foot(faces, top)
+        merged = gone > 0
+    return list(faces) + RZ.faces(pieces, bot, top, merged)
+
+
+def raised_on(doc: dict) -> bool:
+    """The foundation goes down to the ground by itself (the Pro's; the
+    project's «Foundation under the outside walls»: Auto, by default)."""
+    from . import edition
+    if edition.lite():
+        return False
+    return ((doc.get("project") or {}).get("foundation", "auto")
+            or "auto") != "off"
+
+
+def fd_sink(doc: dict) -> float:
+    """How far into the ground the foundation goes (the project's «Into the
+    ground»)."""
+    try:
+        v = float((doc.get("project") or {}).get("fd_sink", FD_SINK))
+    except (TypeError, ValueError):
+        v = FD_SINK
+    return min(max(v, 0.0), FD_SINK_MAX)
+
+
+def ground_reader(doc: dict):
+    """(x, y) → the ground as made (terrain.ground_fn, pavings' tops too);
+    no plot: the datum, 0.00. Kept for the same plot / excavations /
+    pavings (read many times in one build)."""
+    from . import terrain as T
+    key = repr((doc.get("plot"), doc.get("digs"), doc.get("pavings")))
+    got = _GROUND_MEMO.get(key)
+    if got is None:
+        fn = T.ground_fn(doc, pavings=True)
+        got = fn if fn is not None else (lambda x, y: 0.0)
+        _GROUND_MEMO.clear()                 # (one document at a time)
+        _GROUND_MEMO[key] = got
+    return got
+
+
+def ground_below(doc: dict, info: dict, lid: str, p,
+                 edge: bool = False) -> float | None:
+    """Where a footing's top / a column's foot of level ``lid`` goes down
+    to: an excavation's floor (``ground_under``, as ever) — or, on a RAISED
+    FLOOR (#32), the ground under it, ``fd_sink`` deep, when it lies under
+    the level's floor's underside and no other floor comes between (the
+    lowest floor over the ground). None: nothing to reach for — a floor
+    on the ground stays exactly as it was."""
+    g = ground_under(doc, info, lid, p, edge)
+    if g is not None or not raised_on(doc):
+        return g
+    li = info.get(lid)
+    if li is None:
+        return None
+    under = li["z0"] - li["slab"]
+    z = ground_reader(doc)(float(p[0]), float(p[1]))
+    if z > under - FD_MIN:
+        return None                    # the floor stands in the ground
+    if any(z - 1e-4 <= v["z0"] < li["z0"] - 1e-4 for k, v in info.items()
+           if k != lid):
+        return None                    # a floor in between holds it
+    return z - fd_sink(doc)
+
+
 def deepest_below(doc: dict, elevations) -> float | None:
     """The lowest point the structure reaches into the ground — its
     footings' bottoms, its columns' feet — as ``build`` makes them; None
@@ -212,7 +398,7 @@ def deepest_below(doc: dict, elevations) -> float | None:
         elif e["type"] == "column":
             z = li["z0"] + float(e.get("base", 0.0))
             if float(e.get("base", 0.0)) <= 0:
-                g = ground_under(doc, info, lid, column_centre(e))
+                g = ground_below(doc, info, lid, column_centre(e))
                 z = z if g is None else min(z, g)
         elif e["type"] == "beam" and beam_own(e):
             # (a grade beam under the floor: the ground goes under it too)
@@ -732,6 +918,9 @@ def why_not(e: dict) -> str | None:
         elif t == "shaped":              # «Adopt as it is» (shaped.py)
             from .shaped import why_not as shaped_why
             return shaped_why(e)
+        elif t == "panel":               # a «Pattern panel» (P3 D6)
+            from .patternface import why_not as panel_why
+            return panel_why(e)
         else:
             return "Unknown element"
     except (KeyError, TypeError, ValueError):
@@ -752,6 +941,39 @@ def _gridded(w: dict) -> bool:
     """A GRID wall (gridwall.py, 12/11/2026): it stands between the
     columns and under the beams — they are never inside it."""
     return bool(w.get("gw")) and not w.get("cw")
+
+
+def _pattern_of(w: dict):
+    """patternwall — when the wall has a pattern it takes (None in the
+    Lite: a Pro file's patterned wall is built there as a plain wall)."""
+    if not w.get("pattern"):
+        return None
+    try:
+        from . import patternwall as PW
+    except ImportError:
+        return None
+    if PW.of(w) is None or PW.fits(w):
+        return None
+    return PW
+
+
+def _arc_pierced(piece: dict, seg, ops: list, z0: float, b: float,
+                 top: float) -> list:
+    """A CURVED wall's plan piece raised (``W.solid``) — its pattern's
+    voids cut through it round the arc (patternwall.arc_solid, P3 D1,
+    30/11/2026): a curved wall takes no other opening."""
+    rs = [(float(o["pos"]) - float(o["w"]) / 2,
+           float(o["pos"]) + float(o["w"]) / 2,
+           z0 + float(o.get("sill", 0.0)),
+           z0 + float(o.get("sill", 0.0)) + float(o["h"]))
+          for o in ops if str(o.get("id", "")).startswith("pattern:")]
+    if rs:
+        try:
+            from . import patternwall as PW
+            return PW.arc_solid(piece, seg, rs, b, top)
+        except ImportError:                 # (the Lite: no patterns)
+            pass
+    return W.solid(piece, b, top)
 
 
 def _grid_mod():
@@ -1867,6 +2089,16 @@ def _profile_parts(w: dict, prof: dict, pieces, openings: list, z0: float,
                                     for o in openings
                                     if o["wall"] == w["id"]) if f is not None]
     ops += ramp_voids(w, pieces, runs, z0, b, top)
+    # its PATTERN (P3 D2, 30/11/2026): pierced under its shape, as a plain
+    # wall's (wall_parts) — not with a corner window (its hole runs on
+    # through the wall's end: the wall as before)
+    PW, prs = (None if extra else _pattern_of(w)), []
+    if PW is not None:
+        try:
+            prs = PW.rects(w, pieces, ops, z0, b, top)
+        except Exception:  # noqa: BLE001 — a bad pattern: the plain wall
+            PW, prs = None, []
+        ops += PW.voids(w, prs, z0) if prs else []
     outline, arcs = WS.outline(prof, zf, b)
     # (``extra``: a corner window's holes — on through the wall's end)
     shape = (outline, span, opening_loops(ops, z0, b, top, _dropped(w, drop))
@@ -1880,11 +2112,20 @@ def _profile_parts(w: dict, prof: dict, pieces, openings: list, z0: float,
     if hid and len(W.layers_of(w)) > 1:
         faces = [f for f in faces if layer_of_color(
             f.get("color") if isinstance(f, dict) else None) not in hid]
+    panel = []
+    if PW is not None:                  # (its own piece: pattern_piece)
+        try:
+            faces = PW.drop_seams(faces, w, prs)
+            panel = PW.panel_faces(w, pieces, prs, z0, b, top)
+        except Exception:  # noqa: BLE001 — its voids stay open
+            panel = []
     made = []
     for o in ops:
         parts = opening_parts(o, seg, z0, w, top)
         if parts:
             made.append((o, parts))
+    if panel:
+        made.append((pattern_piece(w), panel))
     return faces, made
 
 
@@ -2383,6 +2624,13 @@ def opening_parts(o: dict, seg, z0: float, wall: dict | None = None,
         # …written down (audit 20/11/2026, #11: its trim gone, no trace)
         from . import compat as _C
         _C.log_error(f"trim of «{o.get('name', '?')}»")
+    from .openfinish import GLASS_TINTS
+    tint = GLASS_TINTS.get(o.get("glass"))
+    if tint is not None:
+        # a TINTED glass (#31 A3): grey / bronze / green, see-through
+        return [dict(f, color=tint) if isinstance(f, dict)
+                and f.get("color") is not None and len(f["color"]) > 3
+                and f["color"][3] < 1.0 else f for f in faces]
     if o.get("glass") != "opaque":
         return faces
     glass = [i for i, f in enumerate(faces) if isinstance(f, dict)
@@ -2463,7 +2711,7 @@ def _opening_parts(o: dict, seg, z0: float, wall: dict | None = None,
     leaves, hinged («swing») or SLIDING — one leaf runs on a rail on the
     wall's inside face, two part in the middle within the frame."""
     if o["kind"] == "void":
-        return []
+        return _void_pattern(o, seg, z0, wall)
     p0, u = seg.p0, seg.u
     n = (-u[1], u[0])
     s0, s1 = o["pos"] - o["w"] / 2, o["pos"] + o["w"] / 2
@@ -2534,7 +2782,15 @@ def _opening_parts(o: dict, seg, z0: float, wall: dict | None = None,
         zl = zt - f - th
         parts.append(_box(p0, u, n, s0 + fa, s1 - fb, -hd, hd, zl - f, zl,
                           fc))
-        parts.append(_box(p0, u, n, ga, gb, -0.005, 0.005, zl, zt - f,
+        # its panes (#31 A2): one, aligned over the mullions, or 2–4
+        x = ga
+        for c0, c1 in (OF.top_bars(o, s0 + fa, s1 - fb, f) if oe is None
+                       else ()):
+            parts.append(_box(p0, u, n, x, c0, -0.005, 0.005, zl, zt - f,
+                              GLASS_COLOR))
+            parts.append(_box(p0, u, n, c0, c1, -hd, hd, zl, zt - f, fc))
+            x = c1
+        parts.append(_box(p0, u, n, x, gb, -0.005, 0.005, zl, zt - f,
                           GLASS_COLOR))
         head, under = zl - f, zl
     if o["kind"] == "window":
@@ -2550,9 +2806,53 @@ def _opening_parts(o: dict, seg, z0: float, wall: dict | None = None,
             parts += OF.bars(p0, u, n, s0 + fa, s1 - fb, zs + f, head, 0.0,
                              bx, bz, fc)
     else:                                            # a door: its leaves
-        parts += _door_leaves(o, p0, u, n, s0 + f, s1 - f, zs + 0.01,
+        # its SIDELIGHTS (#31, Drazen — 30/11/2026): fixed glass beside the
+        # leaf, a mullion between, up to the head (or the top light's bar);
+        # the leaves in what they leave
+        lw, rw = OF.sides_of(o, f)
+        la, lb = s0 + f, s1 - f
+        if lw:
+            parts += _sidelight(o, p0, u, n, la, la + lw, zs, head, hd, fc)
+            parts.append(_box(p0, u, n, la + lw, la + lw + f, -hd, hd, zs,
+                              head, fc))
+            la += lw + f
+        if rw:
+            parts += _sidelight(o, p0, u, n, lb - rw, lb, zs, head, hd, fc)
+            parts.append(_box(p0, u, n, lb - rw - f, lb - rw, -hd, hd, zs,
+                              head, fc))
+            lb -= rw + f
+        parts += _door_leaves(o, p0, u, n, la, lb, zs + 0.01,
                               head, under, wall)
     return [face for p in parts for face in p]
+
+
+#: a sidelight's bar between two of its panes (m, its face)
+SIDE_BAR = 0.03
+
+
+def _sidelight(o, p0, u, n, a, b, zs, zb, hd, fc) -> list:
+    """One SIDELIGHT a..b (#31): its base — the frame's bottom rail, or a
+    solid base («side_kick») — and its glass up to ``zb``, split into its
+    panes («side_n») by bars."""
+    from . import openfinish as OF
+    zk = zs + max(FRAME, OF.side_kick(o))
+    parts = [_box(p0, u, n, a, b, -hd, hd, zs, zk, fc)]
+    H = zb - zk
+    if H <= 0.05:
+        return parts
+    k = OF.side_panes(o)
+    if (H - (k - 1) * SIDE_BAR) / k < 0.10:
+        k = 1
+    ph = (H - (k - 1) * SIDE_BAR) / k
+    z = zk
+    for i in range(k):
+        z1 = z + ph
+        parts.append(_box(p0, u, n, a, b, -0.005, 0.005, z, z1, GLASS_COLOR))
+        if i < k - 1:
+            parts.append(_box(p0, u, n, a, b, -0.02, 0.02, z1, z1 + SIDE_BAR,
+                              fc))
+        z = z1 + SIDE_BAR
+    return parts
 
 
 def _shaped_parts(o: dict, loop: list, p0, u, n, z0: float, wall,
@@ -2854,14 +3154,15 @@ def _swung(p0, u, n, hinge_s, back: bool, inside: float, theta: float,
     from . import openfinish as OF
     o = o or {}
     F = _Frame(p0, u, n).turned(hinge_s, back, inside, theta)
-    style = o.get("leaf") if o.get("leaf") in OF.LEAF_STYLES else "solid"
+    style = OF.leaf_style(o)
     if style == "glass":                     # a french door (porta-balcão)
         faces = [f for bx in _leaf(F.p0, F.u, F.n, 0.0, length, -LEAF / 2,
                                    LEAF / 2, za, zb, True,
                                    OF.frame_rgb(o, ALU_COLOR)) for f in bx]
     else:
         faces = OF.leaf(F, 0.0, length, -LEAF / 2, LEAF / 2, za, zb, style,
-                        OF.leaf_rgb(o, LEAF_COLOR), GLASS_COLOR)
+                        OF.leaf_rgb(o, LEAF_COLOR), GLASS_COLOR,
+                        pat=OF.leaf_pat(o))
     kind = OF.handle_of(o)
     if handle and kind != "none":
         zh = za - 0.01 + OF.HANDLE_Z
@@ -2908,8 +3209,9 @@ def _door_leaves(o, p0, u, n, a, b, za, zb, zt, wall) -> list:
         return [_swung(p0, u, n, a, False, inside, th, half, za, zb, o),
                 _swung(p0, u, n, b, True, inside, th, half, za, zb, o,
                        handle=False)]
-    style = o.get("leaf") if o.get("leaf") in OF.LEAF_STYLES else "solid"
+    style = OF.leaf_style(o)
     lc, hw, kind = OF.leaf_rgb(o, LEAF_COLOR), OF.hw_rgb(o), OF.handle_of(o)
+    pat = OF.leaf_pat(o)                    # (a pattern leaf's — P3 D5)
     F = _Frame(p0, u, n)
     zh = za - 0.01 + OF.HANDLE_Z
 
@@ -2924,10 +3226,10 @@ def _door_leaves(o, p0, u, n, a, b, za, zb, zt, wall) -> list:
         back, on = _room(wall, a, b)
         sl, sr = min(op * (m - a), back), min(op * (m - a), on)
         return [OF.leaf(F, a - sl, m + lap - sl, -LEAF - g, -g, za, zb, style,
-                        lc, GLASS_COLOR)
+                        lc, GLASS_COLOR, pat=pat)
                 + pull(m + lap - sl - 0.08, -LEAF - g, -1.0),
                 OF.leaf(F, m - lap + sr, b + sr, g, LEAF + g, za, zb, style,
-                        lc, GLASS_COLOR)
+                        lc, GLASS_COLOR, pat=pat)
                 + pull(m - lap + sr + 0.08, LEAF + g, 1.0)]
     if door_pocket(o):
         # ONE leaf running INTO the wall, in its middle (a pocket door,
@@ -2937,7 +3239,8 @@ def _door_leaves(o, p0, u, n, a, b, za, zb, zt, wall) -> list:
         s0, s1 = pocket_leaf(o, wall, a, b, op)
         left = o.get("swing", "left") == "left"
         edge = s1 - 0.08 if left else s0 + 0.08
-        leaf = OF.leaf(F, s0, s1, -d, d, za, zb, style, lc, GLASS_COLOR)
+        leaf = OF.leaf(F, s0, s1, -d, d, za, zb, style, lc, GLASS_COLOR,
+                       pat=pat)
         # (run into the wall, its pulls with it: never one standing out of
         # the wall's face — the real ones are flush)
         if (edge >= a + 0.03) if left else (edge <= b - 0.03):
@@ -2956,7 +3259,7 @@ def _door_leaves(o, p0, u, n, a, b, za, zb, zt, wall) -> list:
     s = op * run * (-1.0 if left else 1.0)
     if side > 0:
         leaf = OF.leaf(F, a - lap + s, b + lap + s, c0, c1, za, zt + 0.005,
-                       style, lc, GLASS_COLOR)
+                       style, lc, GLASS_COLOR, pat=pat)
     else:
         # on the wall's other face («Opens» Out, #113 — or a wall drawn the
         # other way): the leaf built turned half round, so its face (a
@@ -2964,7 +3267,7 @@ def _door_leaves(o, p0, u, n, a, b, za, zb, zt, wall) -> list:
         # the braces) towards it, as on the inside
         Fr = _Frame(p0, (-u[0], -u[1]), (-n[0], -n[1]))
         leaf = OF.leaf(Fr, -(b + lap + s), -(a - lap + s), -c1, -c0, za,
-                       zt + 0.005, style, lc, GLASS_COLOR)
+                       zt + 0.005, style, lc, GLASS_COLOR, pat=pat)
     # its pull on the ROOM face, by the edge that leads as it closes
     room = c1 if side > 0 else c0
     leaf += pull(b + lap + s - 0.08 if left else a - lap + s + 0.08, room,
@@ -5869,6 +6172,16 @@ def wall_parts(w: dict, pieces, openings: list, z0: float, under: float,
                                     for o in openings
                                     if o["wall"] == w["id"]) if f is not None]
     ops += ramp_voids(w, pieces, runs, z0, b, top)
+    # its PATTERN (patternwall.py, 28/11/2026 — Pro): pierced through it,
+    # the region cut out as voids and the pattern's solid set in them; or
+    # a screen off its face. Never a wall without one: as ever
+    PW, prs = _pattern_of(w), []
+    if PW is not None:
+        try:
+            prs = PW.rects(w, pieces, ops, z0, b, top)
+        except Exception:  # noqa: BLE001 — a bad pattern: the plain wall
+            PW, prs = None, []
+        ops += PW.voids(w, prs, z0) if prs else []
     if w.get("cw"):                     # a curtain wall (curtain.py)
         # its openings cut its frame and glass, and are built in it (his
         # test, 2026-10-18: a door drawn in one was neither cut nor built)
@@ -5908,6 +6221,9 @@ def wall_parts(w: dict, pieces, openings: list, z0: float, under: float,
     if len(W.layers_of(w)) > 1 or FR.frame_of(w) is not None:
         # its LAYERS (0.15.0) — or a LIGHT-FRAMED core (framing.py)
         faces = layered_faces(w, pieces, seg, ops, z0, b, top, _dropped(w, drop))
+    elif ops and seg.kind != "line":     # a curved wall's pattern (P3 D1)
+        faces = [f for pc in pieces
+                 for f in _arc_pierced(pc, seg, ops, z0, b, top)]
     elif ops:
         faces = [f for pc in pieces
                  for f in wall_with_openings(pc, seg, ops, z0, b, top,
@@ -5922,6 +6238,16 @@ def wall_parts(w: dict, pieces, openings: list, z0: float, under: float,
                       else {"loop": f, "holes": [], "color": layer_color(0)}
                       for f in relief]
         faces = faces + relief
+    panel = []
+    if PW is not None:
+        # the pattern's solid: a piece of its OWN (28/11/2026, his call —
+        # selected on its own, as a door is: ``pattern_piece``), the wall
+        # less the seams between its voids
+        try:
+            faces = PW.drop_seams(faces, w, prs)
+            panel = PW.panel_faces(w, pieces, prs, z0, b, top)
+        except Exception:  # noqa: BLE001 — its voids stay open
+            panel = []
     if caps and seg.kind == "line":     # on over a lower wall's corner
         faces = faces + CC.cap_faces(
             w, caps, top,
@@ -5937,10 +6263,89 @@ def wall_parts(w: dict, pieces, openings: list, z0: float, under: float,
         faces = [f for f in faces if layer_of_color(
             f.get("color") if isinstance(f, dict) else None) not in hid]
     for o in ops:
+        if seg.kind != "line" and str(o.get("id", "")).startswith(
+                "pattern:"):
+            continue                    # (its pattern's: nothing of its own)
         parts = opening_parts(o, seg, z0, w, top)
         if parts:
             made.append((o, parts))
+    if panel:
+        made.append((pattern_piece(w), panel))
     return faces, made
+
+
+def grid_wins(openings: list, struct: list) -> list:
+    """The openings as they are built: a «Void» with a PATTERN and a glass
+    grid in it (glazing.py — put there after) shows the grid, its pattern
+    kept in the file (the grid deleted, it is back). The same list when
+    none (nearly always)."""
+    pat = {o["id"] for o in openings if o.get("pattern")
+           and o.get("kind") == "void"}
+    if not pat:
+        return openings
+    held = {e.get("op") for e in struct if e.get("type") == "glazing"
+            and e.get("place") in ("void", "window")} & pat
+    if not held:
+        return openings
+    return [{k: v for k, v in o.items() if k != "pattern"}
+            if o["id"] in held else o for o in openings]
+
+
+def _void_pattern(o: dict, seg, z0: float, wall: dict | None) -> list:
+    """A «Void» filled by its PATTERN (patternels.py, 29/11/2026 — Pro):
+    the void's rectangle, the wall's thickness. None: nothing (as ever;
+    the Lite builds a Pro file's one as an open void)."""
+    if not o.get("pattern") or getattr(seg, "kind", "line") != "line":
+        return []
+    try:
+        from . import patternels as PE
+    except ImportError:
+        return []
+    rec = PE.rec_of(o)
+    if rec is None or PE.void_fits(o):
+        return []
+    try:
+        return PE.void_fill(rec, o, seg, z0, float((wall or {}).get("t",
+                                                                  0.2)))
+    except Exception:  # noqa: BLE001 — the void open, written down
+        from . import compat as _C
+        _C.log_error(f"pattern of «{o.get('name', '?')}»")
+        return []
+
+
+def _slab_pattern(s: dict, parts: list, top: float, plans) -> list | None:
+    """A slab / a ceiling pierced by its PATTERN (patternels.py): its
+    border solid round it, its openings and under the level's walls. None:
+    built as ever (no pattern known, a block, joists, the Lite)."""
+    try:
+        from . import patternels as PE
+    except ImportError:
+        return None
+    rec = PE.rec_of(s)
+    if rec is None or PE.slab_fits(s):
+        return None
+    try:
+        return PE.slab_fill(rec, parts, top - float(s["t"]), top,
+                            under=walls_footprint(plans) if plans else None)
+    except Exception:  # noqa: BLE001 — built whole, written down
+        from . import compat as _C
+        _C.log_error(f"pattern of «{s.get('name', '?')}»")
+        return None
+
+
+def pattern_piece(w: dict) -> dict:
+    """The «opening» a wall's PATTERN is built as in ``wall_parts``'s list
+    (patternwall.py, 28/11/2026): its own group, kind «pattern», the WALL's
+    id — clicked, the Patterns library; deleted, the wall stays solid."""
+    return {"id": w["id"], "wall": w["id"], "kind": "pattern",
+            "name": f"Pattern · {w.get('name', '')}", "_pattern": 1}
+
+
+def pattern_part(made) -> list | None:
+    """The pattern's faces in a ``wall_parts`` result (None: none)."""
+    if not made:
+        return None
+    return next((p for o, p in made[1] if o.get("_pattern")), None)
 
 
 def layer_color(i: int) -> tuple:
@@ -6028,6 +6433,8 @@ def layered_faces(w: dict, pieces, seg, ops, z0: float, b: float,
                 raw = wall_with_openings(part, seg, ops, z0, b, top, dropped,
                                          split_c=0.0,
                                          joint_c=W.shared_edge(w, i))
+            elif ops:                   # a curved wall's pattern (P3 D1)
+                raw = _arc_pierced(part, seg, ops, z0, b, top)
             else:
                 raw = W.solid(part, b, top)
             edge = W.shared_edge(w, i + 1)          # the next layer keeps it
@@ -6300,7 +6707,8 @@ def opening_live(doc: dict, elevations, o: dict, openings=None):
     made = wall_live(doc, elevations, o["wall"], ops + [o])
     if not made:
         return []
-    return next((parts for op, parts in made[1] if op["id"] == o["id"]), [])
+    return next((parts for op, parts in made[1] if op["id"] == o["id"]
+                 and not op.get("_pattern")), [])
 
 
 def wall_live(doc: dict, elevations, wall_id: str, openings: list):
@@ -6319,6 +6727,7 @@ def walls_live(doc: dict, elevations, wall_ids, openings: list,
     # (a framed wall at a pitched roof's gable end: up to the roof)
     doc = with_roof_tops(doc, elevations, wall_ids)
     info = levels_info(doc, elevations)
+    openings = grid_wins(openings, doc.get("structure") or [])
     want = set(wall_ids)
     out = {}
     runs = None
@@ -6504,13 +6913,20 @@ def build(doc: dict, elevations, only: set | None = None) -> list[dict]:
 
     def skip(e) -> bool:
         return only is not None and e["id"] not in only
+    src = doc                         # (as given: founded_now's, at the end)
     # (a framed wall at a pitched roof's gable end: up to the roof)
     doc = with_roof_tops(doc, elevations)
+    if doc.get("pattern_types"):     # HIS patterns (P2): the project's
+        try:
+            from . import patterns as _PT
+            _PT.add_user(doc["pattern_types"])
+        except ImportError:          # (a Lite built without them)
+            pass
     info = levels_info(doc, elevations)
     out = []
     walls = doc.get("walls") or []
     struct = doc.get("structure") or []
-    openings = doc.get("openings") or []
+    openings = grid_wins(doc.get("openings") or [], struct)
     ramp_cuts = flight_cuts(doc, elevations)
     order = [lv["id"] for lv in doc["levels"]]
     above = {a: b for a, b in zip(order, order[1:])}   # level → next one up
@@ -6566,6 +6982,12 @@ def build(doc: dict, elevations, only: set | None = None) -> list[dict]:
             except Exception:  # noqa: BLE001 — the slab whole, as before
                 pass
         sill = _sill_on_masonry(walls, mine, plans, order, lid)
+        # a RAISED FLOOR's foundation walls under its outside walls (#32 —
+        # raised.py, the Pro's): {wall id: (bottom, top)}
+        fdn = _foundations(doc, info, lid, mine, plans, drops, struct)
+        FOUNDED.difference_update(w["id"] for w in mine)
+        FOUNDED.update(fdn)
+        _FD_SEEN[0] = _FD_PARTS[0] = None     # (founded_now reads again)
         # its CORNER windows (cornerwin.py): turning where they can — each
         # of the two walls marked with the hole it gets
         lv_ops, turn = _corners_marked(openings, mine, found)
@@ -6594,13 +7016,28 @@ def build(doc: dict, elevations, only: set | None = None) -> list[dict]:
             if made is None:
                 continue
             faces, ops = made
+            if w["id"] in fdn:            # (#32: its foundation under it)
+                faces = with_foundation(
+                    faces, plans.get(w["id"]), fdn[w["id"]],
+                    z0 + float(w.get("base", 0.0) or 0.0)
+                    - drops.get(w["id"], 0.0))
+            pat = None
             for o, parts in ops:
+                if o.get("_pattern"):      # its pattern: after the wall
+                    pat = (o, parts)
+                    continue
                 out.append({"kind": "opening", "id": o["id"],
                             "name": o["name"], "level": lid,
                             "okind": o["kind"], "faces": parts,
                             **({"turned": 1} if o.get("_turned") else {})})
             out.append({"kind": "wall", "id": w["id"], "name": w["name"],
                         "level": lid, "faces": faces})
+            if pat is not None:
+                # (a group of its own with the wall's id: hidden, shown,
+                # levelled and rebuilt with it — clicked on its own)
+                out.append({"kind": "pattern", "id": w["id"],
+                            "name": pat[0]["name"], "level": lid,
+                            "faces": pat[1]})
         els = [e for e in struct if e["level"] == lid and why_not(e) is None]
         # columns
         for c in (e for e in els if e["type"] == "column" and not skip(e)):
@@ -6695,6 +7132,13 @@ def build(doc: dict, elevations, only: set | None = None) -> list[dict]:
                     cut = None
                 if cut is not None and not cut.is_empty:
                     parts = trim_slab(parts, cut)
+            if s.get("pattern"):
+                # PIERCED by its pattern (patternels.py, 29/11/2026 — Pro):
+                # one solid, its layers / room floors not split
+                made = _slab_pattern(s, parts, top, plans)
+                if made is not None:
+                    out.append(_el(s, lid, made))
+                    continue
             if len(slab_layers(s)) > 1 or slab_frame(s) is not None:
                 if wallfoot is None:
                     wallfoot = walls_footprint(plans)
@@ -6865,6 +7309,25 @@ def build(doc: dict, elevations, only: set | None = None) -> list[dict]:
         for r in (e for e in els if e["type"] == "shaped" and not skip(e)):
             out.append(dict(_el(r, lid, SP.faces(r, z0)),
                             cat=r.get("cat", "other")))
+        # «Pattern panels» (patternface.py — P3 D6): a face made a panel; a
+        # LINKED one (D6b) lies on its element's top, made again here — it
+        # follows the element (gone, or its top no longer flat: none)
+        from . import patternface as PF
+        for r in (e for e in els if e["type"] == "panel" and not skip(e)):
+            rings = None
+            if r.get("on"):
+                rings = panel_on(r, struct, mine, plans, z0, under)
+                if not rings:
+                    continue
+            out.append(_el(r, lid, PF.faces(r, z0, rings)))
+    if only is None:
+        # every level built: FOUNDED is this document's — the faces asking
+        # next (the joints, the looks) need not read it all again (62 ms
+        # on his corporate building)
+        try:
+            _FD_SEEN[0], _FD_PARTS[0] = _fd_key(src), _fd_parts(src)
+        except Exception:  # noqa: BLE001 — read again then, as before
+            _FD_SEEN[0] = _FD_PARTS[0] = None
     return [e for e in out if e["faces"]]
 
 
@@ -7384,7 +7847,7 @@ def column_span(doc: dict, info: dict, lid: str, c: dict,
             top = f - TOP_GAP
     bot = z0 + float(c.get("base", 0.0)) + SHRINK   # its base
     if float(c.get("base", 0.0)) <= 0:    # (a raised base: his)
-        g = ground_under(doc, info, lid, column_centre(c))
+        g = ground_below(doc, info, lid, column_centre(c))
         if g is not None:
             bot = min(bot, g + SHRINK)  # down to the pit's floor
     return bot, top
@@ -7410,6 +7873,61 @@ def _column_faces(c: dict, piece: dict, bot: float, top: float) -> list:
     except ImportError:
         return shaft(bot, top)
     return CO.faces(c, shaft, bot, top)
+
+
+def panel_on(r: dict, struct: list, walls: list, plans: dict, z0: float,
+             under: float) -> list | None:
+    """The rings (in the model) of the TOP a linked «Pattern panel» lies on
+    (P3 D6b): a slab's / a ceiling's / a block's top, a wall's with a level
+    top (its plan as built, joined) — None: its element gone, or its top
+    not flat (a sloped block, a gable, a wall with a shape)."""
+    eid = (r.get("on") or {}).get("el")
+    s = next((e for e in struct if e.get("id") == eid), None)
+    if s is not None:
+        if s.get("type") != "slab" or s.get("level") != r.get("level"):
+            return None
+        if any(abs(float(v)) > 1e-6 for v in s.get("zc") or ()):
+            return None
+        top = z0 + slab_top(s)
+        outer = [(float(p[0]), float(p[1])) for p in s.get("corners") or ()]
+        if len(outer) < 3:
+            return None
+        if _area(outer) < 0:                  # (its top faces up)
+            outer.reverse()
+        return [[(x, y, top) for x, y in outer]] + [
+            [(float(p[0]), float(p[1]), top) for p in h]
+            for h in s.get("holes") or () if len(h) >= 3]
+    w = next((x for x in walls if x.get("id") == eid), None)
+    if w is None or w.get("profile") or W.top_of(w) is not None \
+            or w.get("gw") or w.get("cw") or w.get("grid"):
+        return None
+    top = under if w.get("height", "level") == "level" \
+        else z0 + float(w["height"])
+    pcs = [pc for pc in plans.get(eid) or () if len(pc["outer"]) >= 3]
+    if not pcs:
+        return None
+    pc = max(pcs, key=lambda q: abs(_area(q["outer"])))
+    outer = [(float(x), float(y)) for x, y in pc["outer"]]
+    if _area(outer) < 0:
+        outer.reverse()
+    return [[(x, y, top) for x, y in outer]] + [
+        [(float(x), float(y), top) for x, y in h]
+        for h in pc.get("holes") or () if len(h) >= 3]
+
+
+def panel_on_why(e: dict, wall: bool = False) -> str | None:
+    """None: a linked «Pattern panel» lies on this element's top (P3 D6b)
+    — else why not (its top not level)."""
+    from . import patternface as PF
+    if wall:
+        if e.get("profile") or W.top_of(e) is not None or e.get("gw") \
+                or e.get("cw") or e.get("grid"):
+            return PF.WHY_ON_WALL
+        return None
+    if e.get("type") != "slab" or any(abs(float(v)) > 1e-6
+                                      for v in e.get("zc") or ()):
+        return PF.WHY_ON_SLAB
+    return None
 
 
 def _el(e: dict, lid: str, faces) -> dict:

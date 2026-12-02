@@ -1077,6 +1077,20 @@ class Pieces:
                            "color": self.ink})
 
 
+def raised_ground(doc: dict, ground: float):
+    """The ground under the ground floor's outside walls when the floor
+    stands OVER it (#32, a raised floor — its highest point, where the
+    door's steps land); None: on the ground, as always (or the Lite)."""
+    try:
+        from . import raised as RZ
+        span = RZ.ground_span(doc)
+    except Exception:  # noqa: BLE001 — the Lite: no raised floor
+        return None
+    if span is None or ground - span[1] < 0.005:
+        return None
+    return span[1]
+
+
 def level_text(z: float, style: dict) -> str:
     """«±0,00», «+3,20», «−3,00» — a level from the ground floor (feet /
     inches: «±0'-0"», «+10'6"», «−9'10"»)."""
@@ -1319,6 +1333,39 @@ def make(doc: dict, elevations, sheet: dict, style: dict,
         WS.paint_solid(pc, WS.plan_parts(doc, lid, walls, openings, P, z0,
                                          info[lid]["under"], z0 + cut,
                                          False), WS.plain_shapes(walls, P))
+
+    # --- walls with a PATTERN (patternwall.py — Pro, 29/11/2026): where the
+    # cut meets it, a band of its own — the cut's black fill taken off, its
+    # outline and a tick at every cell (light: never its thousand holes)
+    try:
+        from . import patternwall as PW
+    except ImportError:                      # (the Lite: no patterns)
+        PW = None
+    if PW is not None and any(w.get("pattern") for w in walls):
+        plans = W.plan(walls)
+        grow = float(pens["cut"]) / 2 * n / 1000.0 + 0.005
+        least = 1.2 * n / 1000.0             # ticks ≥ 1.2 mm on paper
+        under = info[lid]["under"]
+        for w in walls:
+            if PW.of(w) is None or PW.fits(w):
+                continue
+            b = z0 + float(w.get("base", 0.0) or 0.0)
+            top = under if w.get("height", "level") == "level"                 else z0 + float(w["height"])
+            ops = [W.lifted(f, w) for f in (
+                S.fitted(o, w, openings, top - z0)
+                for o in openings if o["wall"] == w["id"]) if f is not None]
+            try:
+                bands = PW.plan_band(w, plans.get(w["id"]), ops, z0, b,
+                                     top, z0 + cut)
+                blanks, plines = PW.plan_symbol(w, bands, grow, least)
+            except Exception:  # noqa: BLE001 — the wall as the cut shows it
+                continue
+            for j, poly in enumerate(blanks):
+                items.append({"kind": "fill", "key": f"wl:pat:{w['id']}:b{j}",
+                              "poly": [P(p) for p in poly],
+                              "color": "#ffffff", "opacity": 1.0})
+            for j, (a, c) in enumerate(plines):
+                line(f"wl:pat:{w['id']}:l{j}", P(a), P(c), "symbol")
 
     # --- rooms: fill, name, area, level ------------------------------------------
     rooms = spaces.of_level(doc, lid) if show.get("rooms", True) else []
@@ -1588,6 +1635,50 @@ def make(doc: dict, elevations, sheet: dict, style: dict,
                          color=style["colors"]["dim"], follow=True)
                     y += gap
             boxes.append((skey, x0, y0, x0 + bw, y0 + bh))
+
+    # --- a RAISED floor's ground outside (#32): «−0,50» by the entrance ----------
+    # (the first door in an outside wall; none: off the lower left corner)
+    gz = raised_ground(doc, ground) if any(
+        lv.get("id") == lid and lv.get("kind") == "ground"
+        for lv in doc.get("levels") or []) else None
+    if gz is not None:
+        g_txt = level_text(gz - ground, style)
+        lm = DS.text(style, "level")
+        out_ids = S.outside_walls(walls, W.plan(walls))[0]
+        spots_ = []
+        for o in openings:
+            if o.get("kind") != "door" or o.get("wall") not in out_ids:
+                continue
+            gp = _gap(o, byid[o["wall"]])
+            if gp is None:
+                continue
+            (cx_, cy_), (nx, ny), (ux, uy) = gp["c"], gp["n"], gp["u"]
+            for d in (1.2, 1.8, 2.5):
+                for sgn in (1, -1):
+                    for lat in (0.0, 0.9, -0.9):
+                        q = (cx_ + nx * d * sgn + ux * lat,
+                             cy_ + ny * d * sgn + uy * lat)
+                        if not U.contains(Point(q)) and not any(
+                                pl.contains(Point(q)) for pl in room_polys):
+                            spots_.append(q)
+            break
+        spots_.append((X0 - 1.5, Y0 - 1.5))
+        w_ = 2.4 + _tw(g_txt, lm["mm"])
+        at_ = None
+        for q in spots_:
+            mx, my = P(q)
+            bb = (mx - 1.6, my - 1.6, mx + w_, my + 1.6)
+            if not any(_hit(bb, b[1:]) for b in boxes):
+                at_ = (mx, my, bb)
+                break
+        if at_ is None:
+            mx, my = P(spots_[0])
+            at_ = (mx, my, (mx - 1.6, my - 1.6, mx + w_, my + 1.6))
+        mx, my, bb = at_
+        items.append({"kind": "levelmark", "key": "ground:level",
+                      "x": mx, "y": my, "r": 1.6, "text": g_txt,
+                      "mm": lm["mm"], "font": lm["font"], "follow": True})
+        boxes.append(("ground:level",) + bb)
 
     # --- dimensions ---------------------------------------------------------------
     rows_mm = style["sheet"]["dim_rows_mm"]

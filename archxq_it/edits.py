@@ -30,7 +30,7 @@ from . import model
 #: the record kinds a host Move / Rotate / Copy is adopted for — a wall
 #: moved stretches the walls joined to it (wallmove.py, 2026-10-10)
 ADOPT = ("column", "beam", "footing", "slab", "roof", "ramp", "stair",
-         "wall", "guard", "glazing", "shaped")
+         "wall", "guard", "glazing", "shaped", "panel")
 TOL = 0.002                     # m — a vertex «still there»
 
 
@@ -152,7 +152,8 @@ def moved(rec: dict, m) -> dict:
         # a profile rises / sinks with the Move tool (16/11, his ask)
         from .along import moved_up
         r = moved_up(r, _dz)
-    if r.get("type") == "shaped" and abs(_dz) > 1e-6:
+    if r.get("type") in ("shaped", "panel") and not r.get("on") \
+            and abs(_dz) > 1e-6:
         # a piece adopted as it is (shaped.py) rises / sinks too: its
         # height is its own, not a level's rule
         r["z"] = round(float(r.get("z", 0.0)) + _dz, 4)

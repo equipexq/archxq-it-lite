@@ -692,7 +692,25 @@ def set_layer_visible(viewport, name: str, on: bool) -> None:
         bump()
     _refresh_host_layers(viewport)
     touch_scene(viewport)               # (its caches: see set_hidden)
+    fresh_picks(viewport)
     fresh_frame(viewport)
+
+
+def fresh_picks(viewport) -> None:
+    """The host's click index made anew at the next click. IngeTrazo
+    0.6.4.1 keeps, besides its index, a memo of the groups it baked — and
+    reuses it while its key (the geometry's version) is the same: one baked
+    while a sheet's frame was drawn with the live view (a plan's cut, the
+    other levels' layers left out — ``keep_style_in_renders``) stayed for
+    the 3D view: only that level's 137 groups could be clicked, a wall of
+    Level 1 on screen could not (his test, 29/11/2026: «não consigo clicar
+    na parede»). Both dropped: ~2 ms, at the next click."""
+    for name in ("_pick_index_cache", "_pick_static_memo"):
+        if hasattr(viewport, name):
+            try:
+                setattr(viewport, name, None)
+            except Exception:  # noqa: BLE001 — a cache less to drop
+                pass
 
 
 def fresh_frame(viewport) -> None:
@@ -719,6 +737,7 @@ def set_hidden(viewport, groups, hidden: bool) -> None:
     # as white ghosts nobody could click (his screens 01/11). Its own
     # «Hide» moves the version: so do we.
     touch_scene(viewport)
+    fresh_picks(viewport)
     fresh_frame(viewport)
 
 
@@ -1026,31 +1045,42 @@ def _soften_flat_seams(mesh, smooth=(), curved=()) -> None:
     too, sloped or not (a corner, a chamfer stay drawn)."""
     curve = math.cos(math.radians(25))
     tube = math.cos(math.radians(50))
+    # each face's normal ONCE (29/11/2026: asked twice per edge, a wall's
+    # fine pattern — 160 000 faces, 490 000 edges — spent 11 s here)
+    normals = {}
+
+    def normal(f):
+        got = normals.get(id(f))
+        if got is None:
+            n = f.normal
+            n = n() if callable(n) else n
+            got = normals[id(f)] = (n, n.x(), n.y(), n.z())
+        return got
     for e in mesh.edges:
-        fs = list(getattr(e, "faces", ()) or [])
-        if len(fs) != 2:
+        fs = getattr(e, "faces", None)
+        if not fs or len(fs) != 2:
             continue
-        n1, n2 = fs[0].normal, fs[1].normal
-        n1 = n1() if callable(n1) else n1
-        n2 = n2() if callable(n2) else n2
-        dot = n1.dotProduct(n1, n2)
-        if smooth and id(fs[0]) in smooth and id(fs[1]) in smooth \
+        f0, f1 = fs[0], fs[1]
+        n1, ax, ay, az = normal(f0)
+        _n2, bx, by, bz = normal(f1)
+        dot = ax * bx + ay * by + az * bz
+        if smooth and id(f0) in smooth and id(f1) in smooth \
                 and dot >= tube:
             e.soft = True
             continue
-        if curved and id(fs[0]) in curved and id(fs[1]) in curved \
+        if curved and id(f0) in curved and id(f1) in curved \
                 and dot >= curve:
             e.soft = True
             continue
-        if abs(n1.z()) < 0.05 and abs(n2.z()) < 0.05 and dot >= curve \
+        if abs(az) < 0.05 and abs(bz) < 0.05 and dot >= curve \
                 and dot < 0.99995:
             e.soft = True                          # a curved wall
             continue
         if dot < 0.99995:
             continue
         # the same plane, not just parallel: a corner of one lies on the other
-        p = fs[1].vertices[0]
-        q = fs[0].vertices[0]
+        p = f1.vertices[0]
+        q = f0.vertices[0]
         if abs(n1.dotProduct(p - q, n1)) < 1e-3:
             e.soft = True
 
@@ -1278,8 +1308,13 @@ WALL_COLOR = (0.88, 0.86, 0.82)     # a plain wall: warm light grey
 #: what the building is made of — every one rebuilt together
 BUILT_KINDS = ("wall", "column", "beam", "slab", "footing", "opening",
                "roof", "ramp", "stair", "guard", "glazing", "street",
-               "profile", "copy", "shaped")
+               "profile", "copy", "shaped", "pattern", "panel")
+#: a wall's PATTERN (patternwall.py — a group of its own, the WALL's id,
+#: 28/11/2026): painted as its wall, never counted as its wall standing
+#: (``built_ids``)
+PAINTED_AS = {"pattern": "wall"}
 KIND_COLOR = {
+    "pattern": (0.74, 0.72, 0.68),     # (each face has its own colour)
     "roof": (0.66, 0.36, 0.27),        # tiles (each face has its own)
     "opening": (0.94, 0.94, 0.92),     # frames (each face has its own)
     "wall": WALL_COLOR,
@@ -1301,6 +1336,8 @@ KIND_COLOR = {
     #                                    each object has its own colours)
     "shaped": (0.70, 0.70, 0.68),      # a piece adopted as it is
     #                                    (shaped.py: each face its own look)
+    "panel": (0.74, 0.72, 0.68),       # a «Pattern panel» (patternface.py:
+    #                                    its border; its pattern's own)
 }
 
 
@@ -1367,9 +1404,11 @@ def sills_turned(viewport) -> tuple:
 
 
 def built_ids(viewport) -> set:
-    """The ids of every wall / structural element that has its group."""
+    """The ids of every wall / structural element that has its group (a
+    pattern's group is no wall: its wall deleted, the wall is gone)."""
     return {_rec(g).get("id") for g in wall_groups(viewport, None,
-                                                   BUILT_KINDS)}
+                                                   BUILT_KINDS)
+            if kind_of(g) not in PAINTED_AS}
 
 
 def outer_loop(pieces) -> list | None:
@@ -1461,6 +1500,107 @@ def group_meshes(group, xf=None, depth: int = 0) -> list:
     return out
 
 
+def face_owner(viewport, face, fg):
+    """(its top group or None — loose —, its mesh, the transform to the
+    model or None, its own group or None) of a face the host picked
+    (``pick_face_any``: ``fg`` its group) — None: not found (P3 D6)."""
+    sc = viewport.scene
+    if fg is not None:
+        for g in sc.groups:
+            for mesh, xf, sub in group_meshes(g):
+                if sub is fg:
+                    return g, mesh, xf, sub
+        return None
+    m = sc.mesh
+    if any(face is f for f in m.faces):
+        return None, m, None, None
+    for g in sc.groups:          # (a group open: its faces come «loose»)
+        for mesh, xf, sub in group_meshes(g):
+            if any(face is f for f in mesh.faces):
+                return g, mesh, xf, sub
+    return None
+
+
+def face_rings(face, xf=None) -> list:
+    """A host face's outline and holes, in the model's metres."""
+    def pt(v):
+        q = getattr(v, "position", v)
+        q = xf.map(q) if xf is not None else q
+        return (q.x(), q.y(), q.z())
+    return [[pt(v) for v in face.vertices]] + [
+        [pt(v) for v in h] for h in (face.holes or ()) if len(h) >= 3]
+
+
+def shared_or_locked(group) -> bool:
+    """A component's copy (its faces shared with others) or a locked
+    group: its faces are not ours to take (a «Pattern panel» on one keeps
+    the face — P3 D6)."""
+    if group is None:
+        return False
+    if getattr(group, "locked", False):
+        return True
+    for g in [group] + [s for _m, _x, s in group_meshes(group)[1:]]:
+        fn = getattr(g, "is_instance", None)
+        try:
+            if fn() if callable(fn) else fn:
+                return True
+        except Exception:  # noqa: BLE001 — unsure: kept
+            return True
+    return False
+
+
+def drop_faces(viewport, picks) -> None:
+    """Take faces of the model out — ``picks`` [(mesh, face, its top group
+    or None)] — with their edges left bordering nothing; a group left
+    empty goes too. ONE undo step (a «Pattern panel» made in a face's
+    place, «Replace the face» — P3 D6): its undo brings back the very
+    same faces (the mesh's own snapshot)."""
+    from core.history import Command
+    items = list(picks)
+    meshes: list = []
+    for m, _f, _g in items:
+        if not any(m is x for x in meshes):
+            meshes.append(m)
+
+    class _DropFaces(Command):
+        def do(self, scene) -> None:
+            self._snaps = [(m, m.capture_state()) for m in meshes]
+            self._gone = []
+            for m, f, _g in items:
+                if not any(f is x for x in m.faces):
+                    continue
+                edges = [e for e in m.edges
+                         if any(x is f for x in e.faces or ())]
+                m.remove_face(f)
+                for e in edges:
+                    if not (e.faces or ()):
+                        m.remove_edge(e)
+            for m in meshes:
+                try:
+                    m.prune_orphan_vertices()
+                except Exception:  # noqa: BLE001 — leftovers draw nothing
+                    pass
+            for _m, _f, g in items:
+                if g is None or g not in scene.groups \
+                        or any(g is x for x, _i in self._gone):
+                    continue
+                if not any(len(mm.faces) or len(mm.edges)
+                           for mm, _x, _s in group_meshes(g)):
+                    self._gone.append((g, scene.groups.index(g)))
+            for g, _i in self._gone:
+                scene.groups.remove(g)
+
+        def undo(self, scene) -> None:
+            for g, i in sorted(self._gone, key=lambda t: t[1]):
+                if g not in scene.groups:
+                    scene.groups.insert(min(i, len(scene.groups)), g)
+            for m, snap in self._snaps:
+                m.restore_state(snap)
+
+    viewport.history.execute(_DropFaces())
+    viewport.update()
+
+
 def join_last_steps(history, first) -> None:
     """The last two undo steps (``first`` and what ArchXQ ran right after
     it) become ONE: Ctrl+Z takes back the host's Move and the rebuild
@@ -1474,6 +1614,24 @@ def join_last_steps(history, first) -> None:
     if hasattr(first, "_history_mesh"):
         both._history_mesh = first._history_mesh
     st[-1] = both
+
+
+def join_since(history, n0: int) -> None:
+    """Every undo step pushed since the stack held ``n0`` becomes ONE: a
+    level's height / the ground floor's level stored, then the terrain and
+    the walls made again at it — one Ctrl+Z takes them all back. (One
+    Ctrl+Z took back only the walls: the model said the new level, the
+    view showed the old one — verificação 0.31.0, V4, 01/12/2026.)"""
+    from core.history import CompoundCommand
+    st = history.undo_stack
+    if n0 < 0 or len(st) - n0 < 2:
+        return
+    steps = list(st[n0:])
+    del st[n0:]
+    both = CompoundCommand(steps)
+    if hasattr(steps[0], "_history_mesh"):
+        both._history_mesh = steps[0]._history_mesh
+    st.append(both)
 
 
 def touch_scene(viewport, light: bool = False) -> None:
@@ -1495,13 +1653,17 @@ def touch_scene(viewport, light: bool = False) -> None:
         viewport.update()
 
 
-def select_ids(viewport, ids: set) -> None:
-    """Select ArchXQ's groups of these element ids (after a rebuild)."""
+def select_ids(viewport, ids: set, kinds=None) -> None:
+    """Select ArchXQ's groups of these element ids (after a rebuild) —
+    ``kinds``: only those (a wall's pattern alone: («pattern»,)). A wall's
+    PATTERN is never selected with its wall (its own piece: clicked)."""
     sel = getattr(viewport.scene, "selection", None)
     if not isinstance(sel, set):
         return
     sel.clear()
-    sel.update(g for g in viewport.scene.groups if _rec(g).get("id") in ids)
+    sel.update(g for g in viewport.scene.groups if _rec(g).get("id") in ids
+               and (kind_of(g) not in PAINTED_AS if kinds is None
+                    else kind_of(g) in kinds))
     touch_scene(viewport)
 
 
@@ -1862,7 +2024,8 @@ def building_swap(viewport, doc: dict, elevations, level_layer_of,
     looks: dict = {}
 
     def look_of(e):
-        pk = ("floor", e["floor"]) if e.get("floor") else (e["kind"], e["id"])
+        pk = ("floor", e["floor"]) if e.get("floor") else (
+            PAINTED_AS.get(e["kind"], e["kind"]), e["id"])
         if pk not in looks:
             looks[pk] = materials.look_key(doc, *pk)
         return looks[pk]
@@ -1940,7 +2103,9 @@ def building_swap(viewport, doc: dict, elevations, level_layer_of,
         if e.get("floor"):
             materials.paint(viewport.scene, g, "floor", e["floor"], doc)
         else:
-            materials.paint(viewport.scene, g, e["kind"], e["id"], doc)
+            materials.paint(viewport.scene, g,
+                            PAINTED_AS.get(e["kind"], e["kind"]), e["id"],
+                            doc)
         new.append(g)
     old = [g for g in wall_groups(viewport, None, BUILT_KINDS)
            if id(g) not in kept and mine(g)]
@@ -2094,6 +2259,14 @@ def keep_style_in_renders() -> None:
                             setattr(vp, n, v)
                         except Exception:  # noqa: BLE001
                             pass
+                # the frame drew the plan's cut WITH the live view, its
+                # other levels' layers left out — and 0.6.4.1 kept the click
+                # index it made for it: back in 3D only that level's groups
+                # could be clicked (his test, 29/11/2026: a Level 1 wall on
+                # screen, Basement 2's sheet tab — its thumbnail at the
+                # opening, again at every Plan view)
+                if vp is not None:
+                    fresh_picks(vp)
         cls._axq_render_orig = orig
         cls.render_frame = render_frame
 

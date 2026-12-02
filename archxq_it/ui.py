@@ -912,6 +912,12 @@ class _PlotDoubleClick(QObject):
                     and compat.locked(o.viewport, hit):
                 o.locked_note()                     # IngeTrazo 0.6.0's lock
                 return True
+            if hit is not None and compat.kind_of(hit) == "pattern":
+                # a wall's PATTERN: its library on the right (no group of
+                # the host's to open — 28/11/2026)
+                pid = compat._rec(hit).get("id")
+                QTimer.singleShot(0, lambda: o._pattern_alone([pid]))
+                return True
             wall = o.wall_of(hit) if hit is not None else None
             if wall is not None:                    # a wall: its window
                 self._batch_back(wall)
@@ -1043,6 +1049,7 @@ class ArchXQ:
         # (one with layers hidden in the 3D: «_hidden» — its card says so)
         self.props.library.your_types = lambda key="wall": (
             self._profile_types() if key == "profile"
+            else self._pattern_types() if key == "pattern"
             else [dict(t, _hidden=True)
                   if t.get("id") in (self.doc().get("hidden_layers") or {})
                   else t for t in self.doc().get(f"{key}_types") or []])
@@ -1269,6 +1276,14 @@ class ArchXQ:
         # … and ▸ Copy along (copies.py — Pro): the next copies made
         from .profiles import COPY_DEFAULT as _CP
         self.copy_opts = dict(_CP)
+        # Tools ▸ Patterns (patternui.py — Pro): the next pattern applied
+        # (its keys here: the Lite has no patternui)
+        self.pattern_opts = {"id": "cobogo.circle", "mode": "pierce",
+                             "region": "all", "z0": 0.90, "z1": 2.60,
+                             "s0": 0.0, "s1": 1.0, "frame": 0.10,
+                             "module": None, "band": None, "rot": 0.0,
+                             "fit": True, "gap": 0.05, "depth": 0.03,
+                             "side": 1}
         # glass grids (glazing.py — Pro): the next one placed (glazing's
         # DEFAULT, here: the Lite has no glazing.py)
         self.glazing_opts = {"kind": "industrial", "by": "size", "pw": 0.50,
@@ -1317,7 +1332,11 @@ class ArchXQ:
                      # a NEW door's handle and colours (openfinish.py,
                      # 2026-10-27 — an old one keeps none)
                      "handle": "lever", "hw_c": "silver", "leaf_c": "wood",
-                     "frame_c": "white", "top_h": 0.0, **TRIM_OPTS},
+                     "frame_c": "white", "top_h": 0.0,
+                     # its sidelights (#31, 30/11/2026)
+                     "side": "none", "side_w": 0.40, "side_n": 1,
+                     "side_kick": 0.0, "top_n": None, "leaf_n": None,
+                     **TRIM_OPTS},
             "window": {"shape": "wall", "w": 1.20, "h": 1.20, "sill": 1.00,
                        # «fixed» | «shop» (a shop window — shopfront.py) |
                        # «sliding» | «casement» | «awning» (PLANO_JANELAS)
@@ -1947,6 +1966,11 @@ class ArchXQ:
         stays; its first method comes out at once."""
         if element not in TOOLS.elements:
             return
+        if element == "objects":            # a window of its own: the tool
+            if not self._pro_only(element):  # in hand and the phase stay
+                from . import abo_win
+                abo_win.open_window(self)
+            return
         self.element = element
         self.method = None
         self._sel_at_phase = set(self._lib_picked()[1])
@@ -1973,6 +1997,15 @@ class ArchXQ:
             return
         if self.element == "along" and name == "Copy along":
             self.start_copy()
+            return
+        # Tools ▸ Patterns (patternui.py — Pro)
+        if self.element == "patterns" and name == "Apply a pattern":
+            self.start_pattern()
+            return
+        if self.element == "patterns" and name == "Draw a screen":
+            if not self._pro_only("pattern"):
+                from . import patternui as PU
+                PU.start_screen(self)
             return
         # Project phase: the "methods" are real actions
         if name == "Edit project…":
@@ -3046,6 +3079,35 @@ class ArchXQ:
         self.hide_options()
         self._plot_cancelled()
 
+    @staticmethod
+    def _raised_follows(old: dict, new: dict) -> bool:
+        """The ground changed (plot, excavations, pavings) under a ground
+        floor standing OVER it, before or after (#32): its foundation
+        walls, footings and columns are made again with the terrain."""
+        key = ("plot", "digs", "pavings")
+        if all(old.get(k) == new.get(k) for k in key):
+            return False
+        try:
+            from . import raised as RZ
+            from . import structure as S
+        except ImportError:            # (a Lite: no raised floor)
+            return False
+        for d in (old, new):
+            try:
+                if not S.raised_on(d) or not model.has_project(d):
+                    continue
+                span = RZ.ground_span(d)
+                if span is None:
+                    continue
+                info = S.levels_info(d, model.elevations)
+                gid = next(lv["id"] for lv in d["levels"]
+                           if lv["kind"] == "ground")
+                if span[0] < info[gid]["z0"] - info[gid]["slab"] - S.FD_MIN:
+                    return True
+            except Exception:  # noqa: BLE001 — as before: the terrain alone
+                continue
+        return False
+
     def _commit_terrain(self, doc: dict) -> dict:
         """The terrain rebuilt and stored — one Ctrl+Z. When an excavation
         changes the slabs that follow it (autoslabs), the building is made
@@ -3055,7 +3117,10 @@ class ArchXQ:
         before = doc.get("structure") or []
         doc = autoslabs.sync(doc, model.elevations)
         building = None
-        if (doc.get("structure") or []) != before:
+        # (#32: a raised floor's foundation, footings and columns go down
+        # to the ground — the ground changed under it, they follow)
+        if (doc.get("structure") or []) != before \
+                or self._raised_follows(self.doc(), doc):
             doc = self._with_built(doc)
             building = lambda d: compat.building_swap(       # noqa: E731
                 self.viewport, d, model.elevations, compat.level_layer)
@@ -5543,7 +5608,11 @@ class ArchXQ:
                 "street": self.street_opts,
                 "paving": self.paving_opts,
                 "profile": self.profile_opts,
-                "copy": self.copy_opts}.get(key)
+                "copy": self.copy_opts,
+                # (#32: the «Raised floor» cards — Pro; the Lite has no
+                # such shelf: nothing shown, as before)
+                "footing": self.foot_opts,
+                "pattern": self.pattern_opts}.get(key)
 
     def _recall_opts(self) -> None:
         """Each element's options as the last session left them — changed
@@ -5589,7 +5658,7 @@ class ArchXQ:
     def _lib_picked(self) -> tuple[str | None, list[str]]:
         """(their library key, ids) of the ArchXQ elements selected — when
         they are all of one kind."""
-        keys, ids = set(), []
+        keys, ids, pats = set(), [], []
         for g in compat.selected_groups(self.viewport):
             r = compat._rec(g)
             k = compat.kind_of(g)
@@ -5598,7 +5667,14 @@ class ArchXQ:
             if not k or not r.get("id"):
                 continue
             keys.add(k)
-            ids.append(r["id"])
+            (pats if k == "pattern" else ids).append(r["id"])
+        # a wall and its own PATTERN (one id — select_ids takes both): the
+        # wall's; the pattern alone: the Patterns library (patternui.py)
+        if keys == {"wall", "pattern"}:
+            keys = {"wall"}
+            ids += [p for p in pats if p not in ids]
+        elif keys == {"pattern"}:
+            ids = pats
         return (keys.pop(), ids) if len(keys) == 1 else (None, [])
 
     #: the openings one becomes the other from the library (window ↔ door)
@@ -5679,6 +5755,36 @@ class ArchXQ:
                      + (f" ({why} for the rest)" if why else "")
                      + " — Ctrl+Z undoes it", 5000)
 
+    def _door_sides_grown(self, was: dict, r: dict, doc: dict):
+        """A door's SIDELIGHTS changed (#31, 30/11/2026): its LEAF keeps its
+        width and the opening grows — or shrinks — on the side they are
+        (or, with no room there, about its centre): (record, None); no
+        room either way: (``was``, why)."""
+        from . import openfinish as OF
+        from . import structure as S
+        f = S.FRAME
+        lo0, hi0 = OF.side_room(was, f, built=True)
+        lo1, hi1 = OF.side_room(r, f)
+        if abs(lo0 - lo1) < 1e-9 and abs(hi0 - hi1) < 1e-9:
+            return r, None
+        s0 = float(was["pos"]) - float(was["w"]) / 2 + lo0 - lo1
+        s1 = float(was["pos"]) + float(was["w"]) / 2 - hi0 + hi1
+        got = dict(r, w=round(s1 - s0, 4), pos=round((s0 + s1) / 2, 4))
+        wall = next((w for w in doc["walls"] if w["id"] == r.get("wall")),
+                    None)
+        if wall is None:
+            return got, None
+        h = self._wall_height(wall)
+        bad = S.opening_room(got, wall, doc["openings"], h)
+        if not bad:
+            return got, None
+        mid = dict(got, pos=was["pos"])
+        if not S.opening_room(mid, wall, doc["openings"], h):
+            return mid, None
+        return was, tr("with its sidelights the door would be {w} m wide "
+                       "(the leaf keeps its width) — {why}",
+                       w=f"{s1 - s0:.2f}", why=tr(bad))
+
     def _lib_record(self, rid: str) -> dict | None:
         doc = self.doc()
         return next((r for r in doc["walls"] + doc["structure"]
@@ -5724,7 +5830,30 @@ class ArchXQ:
         # selected, Ramp clicked — his test, 2026-10-09): the tool wins.
         te = self.tool_element()
         opts = None
-        if self._lib_cross(key, ids):
+        if key in ("pattern", "panel") and ids and not edition.lite():
+            # (a «Pattern panel» selected — P3 D6: its own library, the
+            # Patterns', no tool needed — as a wall's pattern clicked)
+            # a wall's PATTERN clicked (its own group, 28/11/2026): its
+            # library — no tool to take out first (patternui.py)
+            from . import patternui as _PU
+            opts = _PU.lib_opts(self, ids)
+            if opts is None:
+                key, ids = None, []
+            else:
+                key = "pattern"
+        elif key in ("wall", "guard", "void", "slab", "door") and ids \
+                and self.element == "patterns" and not edition.lite():
+            # (a door: its pattern leaf — P3 D5, 30/11/2026)
+            # Tools ▸ Patterns on, walls (low walls, voids — 29/11/2026)
+            # selected: THEIR pattern, edited live in the patterns'
+            # library (patternui.py)
+            from . import patternui as _PU
+            opts = _PU.lib_opts(self, ids)
+            if opts is not None:
+                key = "pattern"
+        if opts is not None:
+            pass
+        elif self._lib_cross(key, ids):
             # a window selected, «Door» picked in the top bar (or the other
             # way): the DOORS' library, its cards change the selected window
             # into a door in place (his ask, 2026-10-13: he had to delete the
@@ -5749,7 +5878,9 @@ class ArchXQ:
                     # an old one is shown as it IS, not as the next one)
                     opts.update(handle="none", hw_c="silver",
                                 leaf_c="wood", frame_c="white",
-                                louvred=False, pv_panes=0, oshape="rect")
+                                louvred=False, pv_panes=0, oshape="rect",
+                                side="none", side_w=0.40, side_n=1,
+                                side_kick=0.0, top_n=None, leaf_n=None)
                 opts.update({back.get(k, k): v for k, v in rec.items()})
                 if key == "column":              # its own outline, or none
                     opts["pts"] = rec.get("pts")
@@ -5775,9 +5906,16 @@ class ArchXQ:
                     if gw is not None and not edition.lite():
                         from . import gridwall as _GX
                         opts.update(_GX.flat(gw))
+                    # its FOUNDATION (#32 — Pro): «Foundation» shown for
+                    # one that has it, or set Off (never the next one's)
+                    opts["fd"] = rec.get("fd") is not False
+                    opts["_fd"] = not edition.lite() and (
+                        rec.get("fd") is False or self._founded(ids))
                 if key == "slab":                # a plain slab: neither
                     opts["block"] = bool(rec.get("block"))
                     opts["ceiling"] = bool(rec.get("ceiling"))
+                    # (its pattern, or none: «Pergola cover» lit or not)
+                    opts["pattern"] = rec.get("pattern") or None
                     opts["stype"] = rec.get("stype") or ""
                     opts["layers"] = rec.get("layers") or None
                     opts["frame"] = rec.get("frame") or None
@@ -5822,6 +5960,9 @@ class ArchXQ:
         if key == "slab" and opts is not None and opts.get("block"):
             # a block is no slab: its own shelf (his call, 20/11/2026)
             key = "block"
+        if key == "footing" and opts is not None and not edition.lite():
+            # (#32: the «Raised floor» card of the floor as it stands lit)
+            opts = dict(opts, _raised=self._raised_now())
         if key == "profile" and opts is not None:
             # none of its own: the bars show the size it comes with
             opts = dict(opts)
@@ -5878,6 +6019,16 @@ class ArchXQ:
                     (t["id"], t["name"], t["t"], len(t["layers"]))
                     for t in self.doc().get(self.TYPE_KIND[key]["types"])
                     or ()),)
+            if look is not None and key == "pattern":
+                # MY patterns too (P2.1, 30/11/2026): one renamed, edited or
+                # deleted while another is the one picked changed no option
+                # — its card stayed as it was
+                try:
+                    look = look + (tuple(
+                        (t["id"], t["name"], hash(repr(t.get("user"))))
+                        for t in self._pattern_types()),)
+                except Exception:  # noqa: BLE001 — rebuild then
+                    look = None
         fields = self._lib_fields(key, ids)
         # its numbers too — unless the change came from the strip itself
         # (a bar let go shows its value already); a number changed in a
@@ -6046,12 +6197,13 @@ class ArchXQ:
                                  self._live_ctx)
             for g in self.viewport.scene.groups:
                 rec = compat._rec(g)
-                if compat.kind_of(g) != "wall" or rec.get("id") not in hosts:
+                if compat.kind_of(g) not in ("wall", "pattern")                         or rec.get("id") not in hosts:
                     continue
                 made = built.get(rec["id"])
-                if made and made[0]:
+                faces = (made[0] if made else None)                     if compat.kind_of(g) == "wall" else S.pattern_part(made)
+                if faces:
                     self._live_meshes.setdefault(g, g.mesh)
-                    g.mesh = compat.mesh_of(made[0])
+                    g.mesh = compat.mesh_of(faces)
         # glass grids, low walls and roofs: their bars live too (his test,
         # 2026-10-15: nothing moved while dragging — «as if held back»)
         extras = {e["id"]: e for e in doc["structure"]
@@ -6202,10 +6354,10 @@ class ArchXQ:
         for g in self.viewport.scene.groups:
             rec, k = compat._rec(g), compat.kind_of(g)
             faces = None
-            if k == "wall" and rec.get("id") in changed:
+            if k in ("wall", "pattern") and rec.get("id") in changed:
                 made = S.wall_live(new, model.elevations, rec["id"],
                                    new.get("openings") or [])
-                faces = made[0] if made else None
+                faces = (made[0] if made else None) if k == "wall"                     else S.pattern_part(made)
             elif k == "opening" and rec.get("id") in nops \
                     and nops[rec["id"]]["wall"] in changed:
                 o = nops[rec["id"]]
@@ -6526,7 +6678,8 @@ class ArchXQ:
             self._live_meshes.setdefault(g, g.mesh)
             g.mesh = compat.mesh_of(faces)
             try:
-                M.paint(self.viewport.scene, g, kind, eid, doc)
+                M.paint(self.viewport.scene, g,
+                        compat.PAINTED_AS.get(kind, kind), eid, doc)
             except Exception:  # noqa: BLE001 — the shape matters most
                 pass
 
@@ -6564,7 +6717,8 @@ class ArchXQ:
         self._live_put(w["id"], "wall", made[0], d2)
         for op, parts in made[1]:
             if parts:
-                self._live_put(op["id"], "opening", parts, d2)
+                self._live_put(op["id"], "pattern" if op.get("_pattern")
+                               else "opening", parts, d2)
         compat.touch_scene(self.viewport, light=True)
 
     def _live_profile_rec(self, rec: dict, mat=None) -> None:
@@ -6698,6 +6852,9 @@ class ArchXQ:
         if self._void_picked:                 # an empty Opening's hole
             return self._void_grips()
         sel = compat.selected_groups(vp)
+        if len(sel) == 2 and {compat.kind_of(g) for g in sel} == {
+                "wall", "pattern"}:      # (a wall and its own pattern)
+            sel = [g for g in sel if compat.kind_of(g) == "wall"]
         if len(sel) != 1 or sel[0].hidden or compat.locked(vp, sel[0]):
             return None                  # (locked: no arrows to pull)
         k, rid = compat.kind_of(sel[0]), compat._rec(sel[0]).get("id")
@@ -6796,7 +6953,7 @@ class ArchXQ:
                 # its foot as built: down to a pit's floor under it
                 bot = li["z0"] + float(e.get("base", 0.0))
                 if float(e.get("base", 0.0)) <= 0:
-                    gz = S.ground_under(doc, info, e["level"],
+                    gz = S.ground_below(doc, info, e["level"],
                                         S.column_centre(e))
                     if gz is not None:
                         bot = min(bot, gz)
@@ -6811,8 +6968,15 @@ class ArchXQ:
             w = walls.get(rid)
             if w is None or w["level"] not in info:
                 return None
-            return k, rid, G.wall_grips(w, info[w["level"]]["z0"],
-                                        self._wall_height(w))
+            got = G.wall_grips(w, info[w["level"]]["z0"],
+                               self._wall_height(w))
+            if w.get("gw") and not w.get("cw") and not edition.lite():
+                # a grid wall: its mullions and transoms by hand (#31 B2)
+                read = self._grid_read(doc, rid)
+                if read is not None:
+                    from . import gridedit as GE
+                    got = got + GE.grips(read)
+            return k, rid, got
         o = next((x for x in doc["openings"] if x["id"] == rid), None)
         w = walls.get(o["wall"]) if o else None
         if w is None or w["level"] not in info:
@@ -6877,6 +7041,17 @@ class ArchXQ:
                 n = next(x for x in new["openings"] if x["id"] == rid)
                 why = CW.clash(new, n, self._wall_height)
             return (doc, why) if why else (new, None)
+        if grip.key[:3] in ("gm:", "gt:"):
+            # a grid wall's mullion / transom (#31 B2): its numbers
+            from . import gridedit as GE
+            read = self._grid_read(doc, rid)
+            if read is None:
+                return doc, "Gone"
+            gw, why = GE.moved(read, grip.key, v)
+            if gw is None:
+                return doc, why
+            return dict(doc, walls=[dict(x, gw=gw) if x["id"] == rid else x
+                                    for x in doc["walls"]]), None
         new, why = G.wall_changed(doc, rid, grip.key, v, self._wall_height,
                                   bool(grip.extra.get("carry")))
         if why:
@@ -7019,9 +7194,9 @@ class ArchXQ:
             rid, faces = rec.get("id"), None
             if rid in made_els:
                 faces = made_els[rid]
-            elif k == "wall" and rid in hosts:
+            elif k in ("wall", "pattern") and rid in hosts:
                 made = built.get(rid)
-                faces = made[0] if made else None
+                faces = (made[0] if made else None) if k == "wall"                     else S.pattern_part(made)
             elif k == "opening" and rid in nops and (
                     rid in ops_ch or nops[rid]["wall"] in walls_ch):
                 o = nops[rid]
@@ -7221,6 +7396,16 @@ class ArchXQ:
                                                "(in the same bay)"), 5000)
                 return False
             self._gw_join_a = None
+            from . import gridwall as _GX
+            g0 = _GX.clean(read[0]["gw"]) or {}
+            if first[1]["bay"] == cell["bay"] and _GX.rows_differ(
+                    g0, cell["bay"], min(first[1]["col"], cell["col"]),
+                    max(first[1]["col"], cell["col"])):
+                # (#31 B1: the transoms staggered there)
+                compat.flash(self.viewport, tr(
+                    "These panes have rows of their own — they don't "
+                    "join"), 5000)
+                return False
             gw = GC.with_join(read[0]["gw"], first[1], cell)
             if gw is None:
                 compat.flash(self.viewport, tr("Two different panes of ONE "
@@ -7230,6 +7415,104 @@ class ArchXQ:
         doc["walls"] = [dict(w, gw=gw) if w["id"] == wall_id else w
                         for w in doc["walls"]]
         self._commit_all(doc)
+        return True
+
+    # ---- a grid wall BY HAND (#31 B2, 30/11/2026 — gridedit.py) ------------------------
+    def _grid_read(self, doc: dict, wid: str):
+        """Grid wall ``wid`` as ``structure.grid_reads`` gives it (None:
+        not one)."""
+        from . import structure as S
+        return next((r for r in S.grid_reads(doc, model.elevations)
+                     if r[0]["id"] == wid), None)
+
+    def _grid_point(self, read):
+        """(s along the wall, z) where the mouse is, on the grid wall's
+        plane — None: not on it."""
+        from PySide6.QtGui import QCursor
+        from . import walls as W
+        try:
+            pos = self.viewport.mapFromGlobal(QCursor.pos())
+        except Exception:  # noqa: BLE001
+            return None
+        ray = compat.pixel_ray(self.viewport, pos.x(), pos.y())
+        seg = W.centre(read[0])
+        if ray is None or seg.kind != "line":
+            return None
+        (o, d), p0, u = ray, seg.p0, seg.u
+        n = (-u[1], u[0])
+        den = d[0] * n[0] + d[1] * n[1]
+        if abs(den) < 1e-9:
+            return None
+        t = ((p0[0] - o[0]) * n[0] + (p0[1] - o[1]) * n[1]) / den
+        if t <= 0:
+            return None
+        x, y, z = o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t
+        return (x - p0[0]) * u[0] + (y - p0[1]) * u[1], z
+
+    def _grid_menu(self, sub, wid: str) -> None:
+        """The right-click's grid entries: a mullion / a transom added
+        where it was clicked, the one clicked on deleted."""
+        from . import gridedit as GE
+        read = self._grid_read(self._live(self.doc()), wid)
+        if read is None:
+            return
+        here = self._grid_point(read)
+        hit = GE.at(read, *here) if here is not None else None
+        sub.addSeparator()
+        if hit is None:
+            a = sub.addAction("Right-click inside the grid: a mullion or a "
+                              "transom there")
+            a.setEnabled(False)
+            return
+        acts = [("Add a mullion here", "A post from the foot to the head, "
+                 "where you clicked", "mull"),
+                ("Add a transom here", "A bar across, at that height — in "
+                 "every pane with the grid's rows", "tran"),
+                ("Add a transom in this pane only", "At that height in this "
+                 "pane only: the transoms staggered", "tran1")]
+        if hit["mull"] is not None:
+            acts.append(("Delete this mullion", "The two panes become one",
+                         "del_mull"))
+        if hit["tran"] is not None:
+            acts.append(("Delete this transom", "The two rows become one",
+                         "del_tran"))
+        for text, tip, act in acts:
+            a = sub.addAction(text)
+            a.setStatusTip(tip)
+            a.triggered.connect(
+                lambda _=False, x=act, h=hit: QTimer.singleShot(
+                    0, lambda: self.grid_bar_act(wid, x, h)))
+        sub.addSeparator()
+
+    def grid_bar_act(self, wid: str, act: str, hit: dict) -> bool:
+        """A grid wall's mullion / transom added or deleted (the
+        right-click's) — one Ctrl+Z. False: not changed (it says why)."""
+        from . import gridedit as GE
+        doc = self._live(self.doc())
+        read = self._grid_read(doc, wid)
+        if read is None:
+            return False
+        if act == "mull":
+            gw, why = GE.add_mullion(read, hit["s"])
+        elif act in ("tran", "tran1"):
+            gw, why = GE.add_transom(read, hit["s"], hit["z"],
+                                     act == "tran1")
+        elif act == "del_mull" and hit.get("mull"):
+            gw, why = GE.delete_bar(read, hit["mull"])
+        elif act == "del_tran" and hit.get("tran"):
+            gw, why = GE.delete_bar(read, hit["tran"])
+        else:
+            gw, why = None, "Gone"
+        if gw is None:
+            compat.flash(self.viewport, tr("Not changed — {why}",
+                                           why=tr(why or "")), 5000)
+            return False
+        doc["walls"] = [dict(w, gw=gw) if w["id"] == wid else w
+                        for w in doc["walls"]]
+        self._commit_all(doc)
+        compat.select_ids(self.viewport, {wid})
+        compat.flash(self.viewport, tr("Grid changed — Ctrl+Z undoes it"),
+                     4000)
         return True
 
     def grid_pattern(self, act: str) -> int:
@@ -7634,11 +7917,24 @@ class ArchXQ:
             QTimer.singleShot(0, go)
             QTimer.singleShot(0, self._library_show)
             return
+        if key == "footing" and "_raised" in changes:
+            # a «Raised floor» card (#32 — Pro): the PROJECT's ground floor
+            # level, never the footings selected (its card lit after)
+            self._raised_pick(changes["_raised"])
+            return
+        if key == "wall" and set(changes) == {"fd"}:
+            # «Foundation» Auto / Off (#32): the selected walls' own
+            self._wall_fd_pick(bool(changes["fd"]))
+            return
         # (the strip shows this change already: not rebuilt for it)
         import time as _t
         self._lib_from_strip = _t.monotonic()
         if key == "paving":
             self._paving_pick(changes)
+            return
+        if key == "pattern":                 # Tools ▸ Patterns (Pro)
+            from . import patternui as _PU
+            _PU.pick(self, changes)
             return
         from . import structure as S
         opts = self._lib_opts(key)
@@ -7828,10 +8124,30 @@ class ArchXQ:
                 opts.update(changes)
                 self._glazing_replace(sel_ids, changes["place"])
                 return
+        if key == "slab" and "ceiling" in changes \
+                and "pattern" not in changes:
+            # another slab card: the next one drawn plain («Pergola cover»
+            # gives one its pattern — P3 D7; a selected one keeps its own)
+            opts["pattern"] = None
+        side_was = None
+        if key == "door" and {"side", "side_w"} & set(changes) \
+                and "w" not in changes:
+            # the next door's SIDELIGHTS (#31): its leaf as wide as before
+            from . import openfinish as _OF
+            side_was = sum(_OF.side_room(dict(opts, kind="door"), S.FRAME,
+                                         built=True))
         if key == "column" and "section" in changes:
             S.column_pick(opts, changes)
         else:
             opts.update(changes)
+        if side_was is not None:
+            from . import openfinish as _OF
+            now = sum(_OF.side_room(dict(opts, kind="door"), S.FRAME))
+            try:
+                w0 = float(opts.get("w", 0.90))
+            except (TypeError, ValueError):
+                w0 = 0.90
+            opts["w"] = round(min(max(w0 - side_was + now, 0.50), 4.00), 3)
         if key in ("profile", "copy"):       # what a click in a room makes
             QTimer.singleShot(0, self._refresh_profile_targets)
         if key == "glazing" and "place" in changes \
@@ -7863,6 +8179,7 @@ class ArchXQ:
             if "_fill" in moves and len(ids) == 1:
                 ch.update(self._bay_fill(doc, ids[0]))
             n = 0
+            side_why = None
             for part in ("walls", "structure", "openings"):
                 new = []
                 for r in doc[part]:
@@ -7890,6 +8207,17 @@ class ArchXQ:
                                 if "anchor" in ch and ch["anchor"] != \
                                         was.get("anchor", "centre"):
                                     r = self._same_place(was, r)
+                            if part == "openings" and \
+                                    r.get("kind") == "door" and \
+                                    {"side", "side_w"} & set(ch) and \
+                                    "w" not in ch:
+                                # its SIDELIGHTS (#31): the leaf keeps its
+                                # width, the opening grows
+                                r, why = self._door_sides_grown(was, r, doc)
+                                if why:
+                                    side_why = why
+                                    new.append(r)
+                                    continue
                         n += 1
                     new.append(r)
                 doc[part] = new
@@ -7900,6 +8228,12 @@ class ArchXQ:
                 doc = self._wall_card_on(doc, ids, changes)
             if key == "wall" and moves.get("_across"):
                 doc, wnotes = self._walls_shifted(doc, ids, moves)
+            if side_why:
+                if n:
+                    wnotes.append(side_why)
+                else:
+                    compat.flash(self.viewport, tr("Not changed — {why}",
+                                                   why=side_why), 6000)
             bad = next((S.why_not(r) for r in doc["structure"]
                         if r["id"] in ids and S.why_not(r)), None)
             if bad:
@@ -8018,9 +8352,14 @@ class ArchXQ:
                                          "shape", "out", "top"}
         if key in ("door", "window"):       # (04/11/2026, cardpics)
             keys |= {"top_h", "bars_x", "bars_z", "louvred", "garage",
+                     "side", "side_w", "side_n", "side_kick", "top_n",
+                     "leaf_n",
                      *(f"lw{i}" for i in range(1, 7))}
             for k, v in (("top_h", 0.0), ("bars_x", 0), ("bars_z", 0),
                          ("louvred", False), ("sill_side", "out"),
+                         ("side", "none"), ("side_n", 1),
+                         ("side_kick", 0.0), ("top_n", None),
+                         ("leaf_n", None),
                          *((f"lw{i}", 0.0) for i in range(1, 7))):
                 # (none on the record: none on the card, not the last one's)
                 if k not in rec and k in opts and opts[k] != v:
@@ -8842,7 +9181,7 @@ class ArchXQ:
                 return float(_o.get("base", 0.0) or 0.0), 3.0
             foot = float(_o.get("base", 0.0) or 0.0)
             if foot <= 0:
-                g = S.ground_under(doc, info, lid, p)
+                g = S.ground_below(doc, info, lid, p)
                 if g is not None:
                     foot = min(foot, g - _li["z0"])
             top = (_li["under"] - _li["z0"]) if _o["height"] == "level" \
@@ -8874,7 +9213,7 @@ class ArchXQ:
             if _li is None:
                 return 0.0
             t = -float(_li["slab"])
-            g = S.ground_under(doc, info, lid, p)
+            g = S.ground_below(doc, info, lid, p)
             return t if g is None else min(t, g - _li["z0"])
         return colrows.rebuild(doc, rid, pits=pits, fit=fit,
                                same=same, new_elements=model.new_elements,
@@ -9131,7 +9470,11 @@ class ArchXQ:
         BLOCK (B5: its base over the floor)."""
         o = self.slab_opts
         if o.get("ceiling"):
-            return {"ceiling": True, "ch": o.get("ch", 2.60)}
+            got = {"ceiling": True, "ch": o.get("ch", 2.60)}
+            if isinstance(o.get("pattern"), dict) and not edition.lite():
+                # «Pergola cover» (P3 D7): born pierced
+                got["pattern"] = dict(o["pattern"])
+            return got
         if o.get("block"):
             return {"block": True, "base": o.get("base", 0.0)}
         # a floor slab: one of YOUR types, or a card's layers (slab layers)
@@ -9764,6 +10107,17 @@ class ArchXQ:
         compat.flash(self.viewport, tr(
             "«{name}» adopted as it is — Ctrl+Z gives the group back",
             name=rec["name"]), 7000)
+
+    def edit_panel(self, el: dict) -> None:
+        """A «Pattern panel» (patternface.py, P3 D6): no window of its own
+        — its pattern, its sizes and its thickness are on the right, in
+        the Patterns' library, as a wall's pattern."""
+        compat.select_ids(self.viewport, {el["id"]})
+        self._library_show()
+        compat.flash(self.viewport, tr(
+            "«{name}»: its pattern, its sizes and its thickness are on the "
+            "right — «None» there makes it a plain plate", name=el["name"]),
+            6000)
 
     def edit_shaped(self, el: dict) -> None:
         """A piece adopted as it is: its window (shapeddlg.py)."""
@@ -10792,6 +11146,13 @@ class ArchXQ:
         except Exception:  # noqa: BLE001 — never block a commit
             compat.log_error("twin openings")
         try:
+            # a «Pattern panel» on a slab / a wall that is gone: with it
+            # (P3 D6b — whichever way it went)
+            from . import patternface as _PF
+            doc = _PF.orphans(doc)
+        except Exception:  # noqa: BLE001 — never block a commit
+            compat.log_error("orphan panels")
+        try:
             # a slab put over another one: left out, and said
             doc, twice = _S.no_doubles(before, doc)
             if twice:
@@ -10835,6 +11196,7 @@ class ArchXQ:
                 if w.get("type") in types and not w.get("cw") else w
                 for w in doc["walls"]])
         doc = self._with_profiles(doc)
+        doc = self._with_patterns(doc)
         # slabs / roofs made over the walls follow them (0.13.1)
         try:
             doc, _n = fitwalls.sync(before, doc)
@@ -10862,6 +11224,9 @@ class ArchXQ:
             try:
                 from . import fastcommit
                 part = fastcommit.struct_only(before, doc)
+                if part is None:
+                    # only walls' patterns: their levels' walls (29/11)
+                    part = fastcommit.pattern_only(before, doc)
             except Exception:  # noqa: BLE001 — unsure: all of it, as ever
                 part = None
             compat.commit_build(self.viewport, self.app.key, doc,
@@ -11009,6 +11374,13 @@ class ArchXQ:
                     r["clad"] = o["clad"]
                 if isinstance(o.get("gw"), dict) and not edition.lite():
                     r["gw"] = copy.deepcopy(o["gw"])
+                # one of YOUR types with a PATTERN (patternui.save_type,
+                # 29/11/2026): the wall is born with it — its own after
+                ty = next((y for y in doc.get("wall_types") or ()
+                           if r.get("type") and y.get("id") == r["type"]),
+                          None)
+                if ty is not None and isinstance(ty.get("pattern"), dict)                         and r.get("kind", "line") == "line"                         and not edition.lite():
+                    r["pattern"] = copy.deepcopy(ty["pattern"])
             out.append(dict(r, level=lv["id"], height=height, base=base))
         # touching a wall's face by its corner = joining that corner
         out = W._to_corner(mine + out)[len(mine):]
@@ -11051,6 +11423,8 @@ class ArchXQ:
         (Esc, Select), and its tool lit on top, until another tool or a phase
         is picked (his call, 06/11): it has no element of its own to fall back
         to, and the outliner took its place."""
+        if self.element == "patterns":
+            return "pattern"
         return self.HELD_LIBRARY.get(self.method) \
             if self.element == "along" else None
 
@@ -11281,7 +11655,8 @@ class ArchXQ:
         if compat.kind_of(group) not in ("column", "beam", "slab",
                                          "footing", "roof", "ramp", "stair",
                                          "guard", "glazing", "street",
-                                         "profile", "copy", "shaped"):
+                                         "profile", "copy", "shaped",
+                                         "panel"):
             return None
         rec = (getattr(group, "ext", None) or {}).get(compat.EXT_KEY) or {}
         # a room's floor on a layered slab: its own window (its material)
@@ -11366,7 +11741,8 @@ class ArchXQ:
             k = compat.kind_of(g)
             if k == "opening":
                 k = r.get("okind")
-            if not k or not r.get("id") or r.get("floor"):
+            if not k or not r.get("id") or r.get("floor") \
+                    or k == "pattern":       # (a wall's pattern: its wall)
                 continue
             by.setdefault(k, []).append(r["id"])
             if r["id"] == rid:
@@ -11694,6 +12070,9 @@ class ArchXQ:
             return
         if el["type"] == "shaped":           # its own window (shapeddlg.py)
             self.edit_shaped(el)
+            return
+        if el["type"] == "panel":            # a «Pattern panel» (P3 D6)
+            self.edit_panel(el)
             return
         picks = self._select_picks(el_id)
         from . import colrows
@@ -12401,6 +12780,13 @@ class ArchXQ:
                                        "back", n=rec["name"]), 5000)
 
     # ---- Tools ▸ Along a path: profiles (along.py — Pro) ------------------------------
+    def start_pattern(self) -> None:
+        """Tools ▸ Patterns ▸ Apply a pattern (patternui.py — Pro)."""
+        if self._pro_only("pattern"):
+            return
+        from . import patternui as PU
+        PU.start(self)
+
     def start_profile(self) -> None:
         """«Profile along»: the library on the right says which profile,
         where it sits and HOW — «By room» (a click inside a room: round its
@@ -13087,6 +13473,25 @@ class ArchXQ:
                      if t["id"] not in ids]
         PF.add(out)
         return out
+
+    def _pattern_types(self) -> list:
+        """HIS patterns (P2, 29/11/2026): the library's and the project's."""
+        try:
+            from . import patternmine
+        except ImportError:              # (a Lite built without them)
+            return []
+        return patternmine.my_types(self)
+
+    def _with_patterns(self, doc: dict) -> dict:
+        """The project keeps a copy of every pattern of HIS it uses."""
+        try:
+            from . import patternmine
+            return patternmine.with_patterns(doc)
+        except ImportError:              # (a Lite built without them)
+            return doc
+        except Exception:  # noqa: BLE001 — never block a commit
+            compat.log_error("pattern copies")
+            return doc
 
     def _with_profiles(self, doc: dict) -> dict:
         """The project keeps a copy of every profile of YOURS placed in it
@@ -13954,6 +14359,14 @@ class ArchXQ:
         b.setStyleSheet(LB.ACTION_CSS)
         b.setToolTip("Its window (as a double-click): every size, its "
                      "material, delete")
+        if key == "pattern":
+            # the pattern picked in the view: the window of the element it
+            # is IN — a wall, a low wall, an opening, a slab (his test,
+            # 29/11/2026: the button did nothing — no element «pattern»)
+            PU = _pro_module("patternui")
+            found = PU.find(self.doc(), [rid])[0] if PU is not None else None
+            key = {"guard": "element", "slab": "element"}.get(found,
+                                                               found or key)
         if key == "wall":
             go = self.edit_wall
         elif key in ("door", "window", "void"):
@@ -14197,6 +14610,27 @@ class ArchXQ:
         return True
 
     # ---- Walls: their own window ----------------------------------------------------
+    def _pattern_alone(self, ids) -> None:
+        """These walls' patterns selected on their own: their library."""
+        compat.select_ids(self.viewport, set(ids), ("pattern",))
+        QTimer.singleShot(0, self._library_show)
+
+    def delete_patterns(self, ids) -> None:
+        """These walls' patterns taken out — the walls stay, solid: one
+        Ctrl+Z."""
+        doc = self._live(self.doc())
+        ids = set(ids)
+        if not any(w["id"] in ids and w.get("pattern")
+                   for w in doc["walls"]):
+            return
+        doc["walls"] = [{k: v for k, v in w.items() if k != "pattern"}
+                        if w["id"] in ids else w for w in doc["walls"]]
+        self._commit_all(doc)
+        compat.select_ids(self.viewport, ids, ("wall",))
+        compat.flash(self.viewport, tr(
+            "Pattern taken out — the wall stays solid (Ctrl+Z brings it "
+            "back)"), 4000)
+
     @staticmethod
     def wall_of(group) -> str | None:
         """The wall (its id) a group stands for, or None."""
@@ -14580,6 +15014,22 @@ class ArchXQ:
             return
         groups = [e for e in selection if type(e).__name__ == "Group"]
         walls = [w for w in (self.wall_of(g) for g in groups) if w]
+        pats = list(dict.fromkeys(
+            compat._rec(g).get("id") for g in groups
+            if compat.kind_of(g) == "pattern"))
+        if pats and not walls and not edition.lite():
+            # a wall's PATTERN (its own group, 28/11/2026)
+            sub = menu.addMenu("ArchXQ")
+            a = sub.addAction(tr("Pattern…"))
+            a.setStatusTip(tr("Its pattern, how it goes in, its sizes — "
+                              "in the library on the right"))
+            a.triggered.connect(lambda _=False, i=pats: QTimer.singleShot(
+                0, lambda: self._pattern_alone(i)))
+            b = sub.addAction(tr("Delete pattern"))
+            b.setStatusTip(tr("The wall stays, solid"))
+            b.triggered.connect(lambda _=False, i=pats: QTimer.singleShot(
+                0, lambda: self.delete_patterns(i)))
+            return
         if len(walls) == 1:                      # a wall
             sub = menu.addMenu("ArchXQ")
             a = sub.addAction("Wall…")
@@ -14596,6 +15046,9 @@ class ArchXQ:
                 c.triggered.connect(
                     lambda _=False, w=walls[0]: QTimer.singleShot(
                         0, lambda: self.edit_wall(w, tab="shape")))
+            if rec is not None and rec.get("gw") and not rec.get("cw") \
+                    and not edition.lite():
+                self._grid_menu(sub, walls[0])     # (#31 B2)
             b = sub.addAction("Delete wall")
             b.setStatusTip("Take it away — the walls it met join again "
                            "without it")
@@ -15030,6 +15483,8 @@ class ArchXQ:
         project, levels, system = dlg.result_data()
         doc = self.doc()               # fresh: nothing changed meanwhile lost
         marks = self._level_marks(doc)
+        # (#32: the raised floor's foundation — Auto / Off, how deep)
+        fd_was = self._fd_marks(doc)
         levels = model.fix_levels(levels)
         before = {r["id"]: r["name"] for r in doc["levels"]}
         renames = [(compat.level_layer(before[r["id"]]),
@@ -15050,6 +15505,7 @@ class ArchXQ:
             old_id = self.doc()["levels"][self.floor]["id"]
         ids = [r["id"] for r in levels]
         self.floor = ids.index(old_id) if old_id in ids else ground
+        n0 = self._steps_now()
         compat.save_doc_renaming(self.viewport, self.app.key, doc, renames)
         if was_new and lead:
             self._enter(next_open(self._done(doc), system))
@@ -15058,8 +15514,10 @@ class ArchXQ:
         elif was_new:
             compat.flash(self.viewport, f"Project «{project['name']}» started"
                          if project.get("name") else "Project started", 4000)
-        elif self._level_marks(self.doc()) != marks:
+        elif self._level_marks(self.doc()) != marks \
+                or self._fd_marks(self.doc()) != fd_was:
             self._follow_levels()        # heights / ground level changed
+            self._one_step(n0)
         self.refresh()
         self._again(dlg, lambda: self.edit_project(tab))
 
@@ -15290,10 +15748,105 @@ class ArchXQ:
         ids = [r["id"] for r in levels]
         self.floor = ids.index(keep) if keep in ids \
             else self._ground_index(doc)
+        n0 = self._steps_now()
         compat.save_doc_renaming(self.viewport, self.app.key, doc, renames)
         # a level's height moves every level above it
         self._follow_levels()
+        self._one_step(n0)
         self.refresh()
+
+    # ---- a RAISED FLOOR (#32, Sept — 01/12/2026, Pro) -----------------------------
+    def _founded(self, ids) -> bool:
+        """Any of the walls ``ids`` stands on a foundation wall (as last
+        built — or read again after a Ctrl+Z: structure.founded_now)."""
+        from . import structure as S
+        return S.founded_now(self.doc(), ids)
+
+    def _raised_now(self):
+        """The «Raised floor» card the ground floor is: its height over the
+        highest ground under its outside walls (0.0, 0.15…), "more" (another
+        height); None: no project yet."""
+        doc = self.doc()
+        if not model.has_project(doc):
+            return None
+        try:
+            from . import library as LB
+            from . import raised as RZ
+            span = RZ.ground_span(doc)
+        except Exception:  # noqa: BLE001 — no card lit then
+            return None
+        h = float(doc["project"].get("ground_level", 0.0)) \
+            - (span[1] if span else 0.0)
+        return next((v for _k, v, _l, _t in LB.RAISED_CARDS
+                     if abs(h - v) < 0.0005), "more")
+
+    def _raised_pick(self, h) -> None:
+        """A «Raised floor» card: the ground floor ``h`` over the highest
+        ground under its outside walls (none yet: over the plot's 0.00), the
+        foundation Auto — the levels, walls, structure made again at once
+        (as «Ground floor level» typed in the project window). «Other
+        height…»: that window."""
+        if h == "more" or not model.has_project(self.doc()):
+            QTimer.singleShot(0, lambda: self.edit_project("project",
+                                                           lead=False))
+            return
+        from . import raised as RZ
+        doc = self.doc()
+        span = RZ.ground_span(doc)
+        # (to the millimetre, as its field shows it — OK there changes
+        # nothing)
+        gl = round((span[1] if span else 0.0) + float(h), 3)
+        pr = doc["project"]
+        if abs(gl - float(pr.get("ground_level", 0.0))) < 1e-6 \
+                and pr.get("foundation", "auto") == "auto":
+            QTimer.singleShot(0, self._library_show)
+            return
+        marks, fd_was = self._level_marks(doc), self._fd_marks(doc)
+        doc = dict(doc, project=dict(pr, ground_level=gl,
+                                     foundation="auto"))
+        n0 = self._steps_now()
+        compat.save_doc_renaming(self.viewport, self.app.key, doc, [])
+        if self._level_marks(self.doc()) != marks \
+                or self._fd_marks(self.doc()) != fd_was:
+            self._follow_levels()
+        self._one_step(n0)
+        compat.flash(self.viewport, tr(
+            "Ground floor level {z} — on the ground", z=compat.fmt_len(gl))
+            if float(h) <= 1e-9 else tr(
+            "Ground floor level {z} — {h} over the ground; the foundation "
+            "walls go down to it", z=compat.fmt_len(gl),
+            h=compat.fmt_len(float(h))), 6000)
+        self.refresh()
+        QTimer.singleShot(0, self._library_show)
+
+    def _wall_fd_pick(self, on: bool) -> None:
+        """«Foundation» Auto / Off on the selected walls (theirs only — the
+        next one drawn always Auto): one Ctrl+Z."""
+        key, ids = self._lib_picked()
+        if key != "wall" or not ids:
+            return
+        doc = self._live(self.doc())
+        n, walls = 0, []
+        for w in doc["walls"]:
+            if w["id"] in ids and (w.get("fd") is False) == on:
+                w = dict(w)
+                if on:
+                    w.pop("fd", None)
+                else:
+                    w["fd"] = False
+                n += 1
+            walls.append(w)
+        if n:
+            doc["walls"] = walls
+            self._commit_all(doc)
+        QTimer.singleShot(0, self._library_show)
+
+    @staticmethod
+    def _fd_marks(doc: dict) -> tuple:
+        """What a raised floor's foundation hangs on (#32): the project's
+        «Foundation under the outside walls» and «Into the ground»."""
+        p = doc.get("project") or {}
+        return (p.get("foundation", "auto"), p.get("fd_sink", 0.10))
 
     @staticmethod
     def _level_marks(doc: dict) -> list:
@@ -15303,6 +15856,21 @@ class ArchXQ:
             return []
         z = model.elevations(doc["levels"], doc["project"]["ground_level"])
         return [(r["id"], e, r["height"]) for r, e in zip(doc["levels"], z)]
+
+    def _steps_now(self) -> int:
+        """How many undo steps there are (``_one_step``: one from here)."""
+        try:
+            return len(self.viewport.history.undo_stack)
+        except Exception:  # noqa: BLE001 — another host: never joined
+            return -1
+
+    def _one_step(self, n0: int) -> None:
+        """What was stored since ``_steps_now`` gave ``n0`` — the level and
+        the walls made again at it — ONE Ctrl+Z."""
+        try:
+            compat.join_since(self.viewport.history, n0)
+        except Exception:  # noqa: BLE001 — the steps as they are
+            compat.log_error("one undo step")
 
     def _follow_levels(self) -> None:
         """The levels moved: the excavations set under a level, then the
@@ -15671,6 +16239,8 @@ class ArchXQ:
             return "Grids", g.name or "Grid"
         if kind == "shaped":                # adopted as it is (shaped.py)
             return "Adopted pieces", g.name or "Piece"
+        if kind == "panel":                 # a «Pattern panel» (P3 D6)
+            return "Pattern panels", g.name or "Pattern panel"
         if kind == "opening":
             ok = compat._rec(g).get("okind", "door")
             return ("Windows" if ok == "window" else "Doors"), g.name or ok
@@ -15871,6 +16441,10 @@ class ArchXQ:
         """(phase, element) of the picked ArchXQ objects — when they are
         all of one kind; None otherwise."""
         found = set()
+        # (a wall's pattern goes with its wall; alone, no phase of its own)
+        groups = [g for g in groups if compat.kind_of(g) != "pattern"]
+        if not groups:
+            return None
         for g in groups:
             k = compat.kind_of(g)
             if k == "opening":
@@ -16148,7 +16722,8 @@ class ArchXQ:
                   "structure": ("column", "beam", "slab", "footing", "ramp",
                                 "stair", "guard", "copy"),
                   # (a profile along a wall shows and hides with it)
-                  "walls": ("wall", "profile"),
+                  # (a «Pattern panel» with the walls' patterns — P3 D6)
+                  "walls": ("wall", "profile", "pattern", "panel"),
                   "openings": ("opening", "glazing"),
                   "roof": ("roof",),
                   # the slabs on their own too (his ask, 2026-10-16) — and
@@ -17024,7 +17599,7 @@ class ArchXQ:
     #: a door…), then walls / slabs / roofs, the terrain last
     PICK_RANK = {"stair": 0, "ramp": 0, "column": 0, "beam": 0, "opening": 0,
                  "footing": 0, "guard": 0, "glazing": 0, "profile": 0,
-                 "copy": 0,
+                 "copy": 0, "pattern": 0,
                  "wall": 1, "slab": 1,
                  "roof": 1}
 
@@ -17735,6 +18310,8 @@ class ArchXQ:
             return
         sel = compat.selected_groups(self.viewport)
         kinds = {compat.kind_of(g) for g in sel}
+        if "wall" in kinds:              # (its pattern moves with it)
+            kinds.discard("pattern")
         if sel and kinds <= MOVABLE:
             self.radial.popup(x, y, view, self._extras_of)
         else:
@@ -17969,9 +18546,18 @@ class ArchXQ:
                 explodes(k) for k in getattr(c, "commands", None) or ())
         if not explodes(cmd):
             self._pavings_gone(history, cmd)    # (walls too: below)
-        if not doc.get("built") or explodes(cmd):
+        if explodes(cmd):
             return
-        if len(live["walls"]) == len(doc["walls"]):
+        # a wall's PATTERN deleted on its own (its group, 28/11/2026): the
+        # wall stays, solid — its record without it, ONE Ctrl+Z
+        unpat = self._patterns_deleted(cmd, live)
+        if unpat:
+            live = dict(live, walls=[
+                {k: v for k, v in w.items() if k != "pattern"}
+                if w["id"] in unpat else w for w in live["walls"]])
+        elif not doc.get("built"):
+            return
+        elif len(live["walls"]) == len(doc["walls"]):
             return                          # no wall of ours went
         self._adopting = True
         try:
@@ -17979,6 +18565,53 @@ class ArchXQ:
         finally:
             self._adopting = False
         compat.join_last_steps(history, cmd)
+        if unpat:
+            compat.flash(self.viewport, tr(
+                "Pattern taken out — the wall stays solid (Ctrl+Z brings it "
+                "back)"), 4000)
+
+    def _patterns_deleted(self, cmd, live: dict) -> set:
+        """The walls whose PATTERN group the host's command took out of the
+        scene while the wall's own group stays (the Delete key on the
+        pattern alone): their ids."""
+        scene = self.viewport.scene
+        # (first, cheaply: a wall with a pattern standing WITHOUT its
+        # pattern's group — else no command is walked: there is every one)
+        pat = {w["id"] for w in live.get("walls") or [] if w.get("pattern")}
+        if not pat:
+            return set()
+        kinds: dict = {}
+        for g in scene.groups:
+            k = compat.kind_of(g)
+            if k in ("wall", "pattern"):
+                kinds.setdefault(compat._rec(g).get("id"), set()).add(k)
+        lost = {i for i in pat if kinds.get(i) == {"wall"}}
+        if not lost:
+            return set()
+        here = {id(g) for g in scene.groups}
+        found, seen = [], set()
+
+        def walk(c, depth=0) -> None:
+            if c is None or id(c) in seen or depth > 4:
+                return
+            seen.add(id(c))
+            for v in list(vars(c).values()) if hasattr(c, "__dict__") \
+                    else ():
+                # (lists of groups and of steps — never the document's
+                # data: a dict)
+                vals = v if isinstance(v, (list, tuple, set)) else [v]
+                for x in vals:
+                    if compat.kind_of(x) == "pattern":
+                        found.append(x)
+                    elif hasattr(x, "do") and hasattr(x, "undo"):
+                        walk(x, depth + 1)       # (a compound's steps)
+        try:
+            walk(cmd)
+        except Exception:  # noqa: BLE001 — unsure: nothing taken out
+            return set()
+        gone = {compat._rec(g).get("id") for g in found
+                if id(g) not in here}
+        return gone & lost
 
     def _pavings_gone(self, history, cmd) -> bool:
         """A paving deleted with the host's Delete key: the ground there
@@ -18167,6 +18800,16 @@ class ArchXQ:
         if path != getattr(self, "_doc_path", None):
             self._doc_path = path
             self._unit_defaults()
+            # (#32) its foundation walls, as built in it: the walls'
+            # «Foundation» part and material know them before anything is
+            # made again (structure.FOUNDED is filled by a build)
+            try:
+                from . import structure as _S
+                if _S.raised_on(self.doc()):
+                    _S.FOUNDED.update(_S.foundations_of(self.doc(),
+                                                        model.elevations))
+            except Exception:  # noqa: BLE001 — never in the way
+                compat.log_error("foundations")
             # the file's own «Section Planes» / active cut came in with it:
             # hidden again (what we noted was the scene before)
             self._marks_off = self._cut3d = None
