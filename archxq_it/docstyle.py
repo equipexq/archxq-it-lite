@@ -65,6 +65,8 @@ EXECUTIVE_BW = {
              "tags": True, "schedule": True, "north": True,
              "scalebar": True, "levels_key": True, "legend": True,
              "notes": True, "typical": True,
+             # a plan: the roof over it, dashed (its eaves, skylights)
+             "roof_proj": True,
              # a section / elevation sheet
              "sec_marks": "both",      # both · left · none (level marks)
              "sec_heights": True,      # floor-to-floor dimensions
@@ -295,6 +297,64 @@ _BOARD_WORDS = {
            "board": "PLANÜBERSICHT"},
 }
 for _lang, _w in _BOARD_WORDS.items():
+    WORDS[_lang].update(_w)
+
+#: the roof plan sheet (roofsheet.py — PLANO_TELHADOS_2 «2D», 08/12/2026)
+_ROOF_WORDS = {
+    "pt": {"roof_plan": "PLANTA DE COBERTURA",
+           "roof_schedule": "QUADRO DA COBERTURA", "dim_col": "DIMENSÃO (m)",
+           "roof_area": "ÁREA DE COBERTURA", "dp_tag": "AP",
+           "rtags": {"sky": "CL", "hole": "AB", "rwin": "JT", "dorm": "AF",
+                     "chim": "CH", "sol": "PS"},
+           "rdesc": {"sky": "Claraboia", "hole": "Abertura no telhado",
+                     "rwin": "Janela de telhado", "dorm": "Água-furtada",
+                     "chim": "Chaminé de alvenaria",
+                     "flue": "Chaminé metálica",
+                     "sol": "Painel solar {w} W", "frames": "cavaletes {t}°",
+                     "gutter": "Calha", "dp": "Tubo de queda"},
+           "leg_hatch": "Cobertura (hachura no sentido do caimento)",
+           "leg_under": "Paredes sob o telhado",
+           "leg_slope": "Caimento e inclinação",
+           "leg_fall": "Calha: caimento até o tubo de queda (AP)",
+           "rnote_area": "Área de cobertura: {p} em projeção, {t} real.",
+           "rnote_solar": "Painéis solares: {n} unidades, {k} kWp.",
+           "rnote_fall": "Calhas com caimento de 0,5 % até os tubos de queda."},
+    "en": {"roof_plan": "ROOF PLAN",
+           "roof_schedule": "ROOF SCHEDULE", "dim_col": "SIZE (m)",
+           "roof_area": "ROOF AREA", "dp_tag": "RWP",
+           "rtags": {"sky": "SK", "hole": "OP", "rwin": "RW", "dorm": "DO",
+                     "chim": "CH", "sol": "PV"},
+           "rdesc": {"sky": "Skylight", "hole": "Roof opening",
+                     "rwin": "Roof window", "dorm": "Dormer",
+                     "chim": "Masonry chimney", "flue": "Metal flue",
+                     "sol": "Solar panel {w} W", "frames": "on frames {t}°",
+                     "gutter": "Gutter", "dp": "Downpipe"},
+           "leg_hatch": "Roofing (hatched down the slope)",
+           "leg_under": "Walls under the roof",
+           "leg_slope": "Fall and pitch",
+           "leg_fall": "Gutter: fall to the downpipe (RWP)",
+           "rnote_area": "Roof area: {p} in plan, {t} true.",
+           "rnote_solar": "Solar panels: {n} units, {k} kWp.",
+           "rnote_fall": "Gutters fall 0.5 % to the downpipes."},
+    "de": {"roof_plan": "DACHAUFSICHT",
+           "roof_schedule": "DACHLISTE", "dim_col": "ABMESSUNG (m)",
+           "roof_area": "DACHFLÄCHE", "dp_tag": "FR",
+           "rtags": {"sky": "OL", "hole": "DÖ", "rwin": "DF", "dorm": "GA",
+                     "chim": "KA", "sol": "PV"},
+           "rdesc": {"sky": "Oberlicht", "hole": "Dachöffnung",
+                     "rwin": "Dachfenster", "dorm": "Gaube",
+                     "chim": "Gemauerter Kamin", "flue": "Metallschornstein",
+                     "sol": "Solarmodul {w} W", "frames": "auf Gestellen {t}°",
+                     "gutter": "Dachrinne", "dp": "Fallrohr"},
+           "leg_hatch": "Dachdeckung (Schraffur in Gefällerichtung)",
+           "leg_under": "Wände unter dem Dach",
+           "leg_slope": "Gefälle und Neigung",
+           "leg_fall": "Dachrinne: Gefälle zum Fallrohr (FR)",
+           "rnote_area": "Dachfläche: {p} in der Projektion, {t} wahre Fläche.",
+           "rnote_solar": "Solarmodule: {n} Stück, {k} kWp.",
+           "rnote_fall": "Dachrinnen mit 0,5 % Gefälle zu den Fallrohren."},
+}
+for _lang, _w in _ROOF_WORDS.items():
     WORDS[_lang].update(_w)
 
 #: the title block's other fields (PLANO_CARIMBO.md)

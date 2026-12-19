@@ -48,12 +48,14 @@ FIT_SHRINK = 0.01
 TOP_GAP = 0.01
 ROUND_SEGS = 24         # a round column's sides
 TYPES = ("column", "beam", "slab", "footing", "roof", "ramp", "stair",
-         "guard", "glazing", "street", "profile", "copy", "shaped", "panel")
+         "guard", "glazing", "street", "profile", "copy", "shaped", "panel",
+         "drapery")
 LABEL = {"column": "Column", "beam": "Beam", "slab": "Slab",
          "footing": "Footing", "wall": "Wall", "roof": "Roof",
          "ramp": "Ramp", "stair": "Stair", "guard": "Low wall",
          "glazing": "Grid", "street": "Street", "profile": "Profile",
-         "copy": "Copies", "shaped": "Adopted", "panel": "Pattern panel"}
+         "copy": "Copies", "shaped": "Adopted", "panel": "Pattern panel",
+         "drapery": "Curtain"}
 
 
 # ---- levels ------------------------------------------------------------------------
@@ -865,6 +867,11 @@ def why_not(e: dict) -> str | None:
                 return "A footing needs a width and a depth"
             if e.get("kind") == "strip" and math.dist(e["a"], e["b"]) < 0.1:
                 return "Too short for a footing"
+        elif t == "roof" and e.get("kind") == "canopy":
+            # a CANOPY (R4): 30 cm by 30 cm at least, 0° to 15° (its own
+            # rules — canopy.clean)
+            if len(e["corners"]) != 4 or abs(_area(e["corners"])) < 0.09:
+                return "Too small — at least 30 cm"
         elif t == "roof":
             if len(e["corners"]) < 3 or abs(_area(e["corners"])) < 1.0:
                 return "Too small for a roof"
@@ -897,6 +904,9 @@ def why_not(e: dict) -> str | None:
             except ImportError:            # the Lite: Pro only
                 return "Grids are in ArchXQ IT Pro"
             return glazing_why(e)
+        elif t == "drapery":               # Interior ▸ Curtains (interior.py)
+            from .interior import why_not as drape_why
+            return drape_why(e)
         elif t == "street":              # «Surroundings» (streets.py)
             try:
                 from .streets import why_not as street_why
@@ -3521,6 +3531,10 @@ FLAT_COLOR = (0.72, 0.73, 0.74, 1.0)       # a flat roof (concrete)
 GABLE_COLOR = (0.88, 0.86, 0.82, 1.0)      # the gable walls (as walls)
 SHEET_COLOR = (0.60, 0.63, 0.66, 1.0)      # a hidden roof's sheets
 GUTTER_COLOR = (0.50, 0.53, 0.57, 1.0)     # its gutter (sheet metal)
+#: METAL SHEETS on a slope (R3 lot 4 — roofmetal.py): the «Metal sheets»
+#: part; their ribs (real ribs) a hair apart — never counted as its area
+METAL_COLOR = (0.69, 0.71, 0.73, 1.0)
+METAL_RIB_COLOR = (0.69, 0.71, 0.731, 1.0)
 SHEET_T = 0.05             # a hidden roof's sheets (metal, fibre cement)
 #: the roofs built IN LAYERS (PLANO_TELHADO_CAMADAS, his OK 2026-11-02):
 #: the ones swept along their ridge — the others solid for now
@@ -3657,6 +3671,100 @@ def gable_ridge(r: dict, B: float):
     return t1, t2, (B * (t2 - t1) + h2 - h1) / (t1 + t2)
 
 
+def gable_frame(r: dict):
+    """A rectangular gable's frame, as ``_roof_faces`` builds it: (centre,
+    ux along the ridge, uy across, A half its length, B half its
+    width)."""
+    (cx, cy), u0, ha, v0, hb = rect_frame(r["corners"])
+    along = ha >= hb
+    if r.get("ridge", "long") == "short":
+        along = not along
+    ux, A, B = (u0, ha, hb) if along else (v0, hb, ha)
+    return (cx, cy), ux, (-ux[1], ux[0]), A, B
+
+
+RIDGE_IN = "The ridge stays inside the roof — at most 9/10 of the way to an eave"
+SLOPES = "A pitched roof needs a slope of 5° to 75°"
+
+
+def gable_ridge_moved(r: dict, dy: float, dz: float):
+    """(record, why not): a rectangular gable's RIDGE moved ``dy`` across
+    and ``dz`` up (TELHADOS 2 R3 lot 3 — its grip): its eaves stay where
+    they are, each side's slope follows — "slope" the −y side, "slope2"
+    the other (none when both are the same)."""
+    _c, _ux, _uy, _A, B = gable_frame(r)
+    _t1, _t2, ym = gable_ridge(r, B)
+    h1, h2 = gable_eaves(r, B)
+    t1 = math.tan(math.radians(float(r.get("slope", 30.0))))
+    H = h1 + (B + ym) * t1 + float(dz)       # the ridge over the walls' top
+    y = ym + float(dy)
+    if abs(y) > 0.9 * B + 1e-9:
+        return r, RIDGE_IN
+    a1, a2 = H - h1, H - h2
+    if a1 <= 1e-6 or a2 <= 1e-6:
+        return r, SLOPES
+    s1 = math.degrees(math.atan(a1 / (B + y)))
+    s2 = math.degrees(math.atan(a2 / (B - y)))
+    if not (5.0 - 1e-6 <= s1 <= 75.0 + 1e-6
+            and 5.0 - 1e-6 <= s2 <= 75.0 + 1e-6):
+        return r, SLOPES
+    new = dict(r, slope=round(s1, 4))
+    if abs(s2 - s1) < 0.005:
+        new.pop("slope2", None)              # both the same: one slope
+    else:
+        new["slope2"] = round(s2, 4)
+    return new, None
+
+
+RECT_ONLY = ("shed", "butterfly", "mansard")
+
+
+def roof_corner_moved(r: dict, i: int, dx: float, dy: float):
+    """(record, why not): a roof's corner ``i`` moved (R3 lot 3 — its
+    grip). A gable, a hip, a flat roof: the corner goes where it is put
+    (the outline any shape — the skeleton remade). A shed, a butterfly, a
+    mansard (rectangles only): its two sides follow — still a rectangle,
+    the opposite corner where it is."""
+    pts = [list(map(float, p)) for p in r.get("corners") or []]
+    if not 0 <= i < len(pts):
+        return r, "Gone"
+    if r.get("kind") in RECT_ONLY:
+        if len(pts) != 4:
+            return r, "Gone"
+        _c, u, _ha, v, _hb = rect_frame(pts)
+        o = pts[(i + 2) % 4]
+
+        def loc(q):
+            return ((q[0] - o[0]) * u[0] + (q[1] - o[1]) * u[1],
+                    (q[0] - o[0]) * v[0] + (q[1] - o[1]) * v[1])
+        pu, pv = loc(pts[i])
+        a, b = loc((pts[i][0] + dx, pts[i][1] + dy))
+        if a * pu <= 0 or b * pv <= 0 or abs(a) < 1.0 or abs(b) < 1.0:
+            return r, "The sides would cross"
+        for j in ((i + 1) % 4, (i + 3) % 4):
+            cu, cv = loc(pts[j])
+            nu = a if abs(cu - pu) < abs(cv - pv) else cu
+            nv = b if abs(cv - pv) < abs(cu - pu) else cv
+            pts[j] = [o[0] + u[0] * nu + v[0] * nv,
+                      o[1] + u[1] * nu + v[1] * nv]
+        pts[i] = [o[0] + u[0] * a + v[0] * b, o[1] + u[1] * a + v[1] * b]
+    else:
+        pts[i] = [pts[i][0] + dx, pts[i][1] + dy]
+    pts = [[round(p[0], 4), round(p[1], 4)] for p in pts]
+    try:
+        from shapely.geometry import Polygon
+        pg = Polygon(pts)
+        if not pg.is_valid or pg.area < 1.0:
+            return r, "The sides would cross"
+    except Exception:  # noqa: BLE001
+        return r, "Not a roof outline"
+    new = dict(r, corners=pts)
+    if len(pts) != 4 or pitched_plan(new) != "rect":
+        for k in ("slope2", "eave2"):        # (a rectangle's own)
+            new.pop(k, None)
+    return new, None
+
+
 def gable_eaves(r: dict, B: float):
     """How far over the walls' top each eave of a rectangular gable stands
     (−y, +y — its underside at the walls' outer line): "eave2" (m) lifts
@@ -3682,9 +3790,16 @@ def own_height(r: dict) -> bool:
 
 def roof_base(r: dict, li: dict) -> float:
     """Where a roof's underside meets the walls' outer line: its level's
-    wall tops (``li["under"]``), or the level's floor + its own height."""
+    wall tops (``li["under"]``), the level's floor + its own height, or ON
+    BEAMS the top of the beams under its eaves (roofbeams, 09/12/2026)."""
     if own_height(r):
         return li["z0"] + float(r.get("zh", 2.50))
+    if r.get("zmode") == "beams":
+        return li["z0"] + float(r.get("zb", r.get("zh", 2.50)))
+    if r.get("wtop") is not None:
+        # ON WALLS OF THEIR OWN HEIGHT (12/12/2026): their top — still on
+        # the walls, its gables and eave wedges filling them as ever
+        return li["z0"] + float(r["wtop"])
     return li["under"]
 
 
@@ -3692,11 +3807,51 @@ def roof_faces(r: dict, base: float, wall_t: float = 0.20) -> list:
     """A roof's faces, resting on ``base`` (``roof_base``): a pitched
     roof's underside passes through the walls' outer top edge. At its own
     height it fills no wall under it (gable triangles, eave wedges): a
-    lean-to on columns has none."""
-    faces = _roof_faces(r, base, wall_t)
-    if own_height(r):
+    lean-to on columns has none. ON BEAMS (roofbeams, 09/12/2026) the
+    eave wedge is as wide as the beams, in timber, and its gable ends are
+    open, boarded or glass."""
+    beams = r.get("zmode") == "beams" and r.get("kind") != "canopy"
+    faces = _roof_faces(r, base, wall_t)      # (on beams: as wide as they)
+    if r.get("kind") == "canopy":
+        return faces              # (R4: no openings, gutters, sheets apart)
+    if r.get("kind") == "tower":
+        # a TOWER (T, 09/12/2026 — rooftower): its metal seams its own,
+        # nothing cut through it; at its own height no wedge over a wall
+        if own_height(r):
+            faces = [f for f in faces if f.get("color") != GABLE_COLOR]
+        if r.get("gtr") or r.get("dpa"):
+            from . import roofdrain as RD
+            faces = faces + RD.faces(r, base, wall_t)
+        return faces
+    if own_height(r) or (beams and r.get("kind") in ("gable", "hip")
+                         and pitched_plan(r) != "rect"):
+        # (an L / T / U on beams: open all round, as at its own height) —
+        # but END walls asked for as «Wall» (a profile roof's, a glass
+        # roof's: ``_end``) stay: #133, 14/12/2026
         faces = [f for f in faces if f.get("color") != GABLE_COLOR
+                 or f.get("_end")
                  or r.get("kind") in ("flat", "hidden")]
+    if r.get("cover") == "metal" or r.get("mslopes") or r.get("mribs"):
+        # its METAL SHEETS (PLANO_TELHADOS_2 R3 lot 4, 06/12/2026 —
+        # roofmetal.py): every slope, some (a mixed roof), real ribs
+        from . import roofmetal as RM
+        faces = RM.apply(r, faces, base, wall_t)
+    if r.get("holes") or r.get("rwin") or r.get("chim") or r.get("dorm")             or r.get("sol"):
+        # its OPENINGS, ROOF WINDOWS, CHIMNEYS (R5 lot 2), DORMERS (R5
+        # lot 3) and SOLAR PANELS (R7) (PLANO_TELHADOS_2 R1, 05/12/2026 —
+        # roofcut.py): cut through whatever it is made of, closed, filled
+        from . import roofcut as RC
+        faces = RC.apply(r, faces, base, wall_t)
+    if r.get("gtr") or r.get("dpa"):
+        # its GUTTERS and DOWNPIPES (PLANO_TELHADOS_2 R6, 05/12/2026 —
+        # Badis #107; roofdrain.py): along its eaves, down to the ground
+        from . import roofdrain as RD
+        faces = faces + RD.faces(r, base, wall_t)
+    if r.get("_tcut"):
+        # a TOWER beside it (rooftower, 09/12/2026): cut at its round wall
+        # — the house's roof and the tower's never through each other
+        from . import rooftower as RT
+        faces = RT.cut_out(faces, r["_tcut"])
     return faces
 
 
@@ -3726,7 +3881,8 @@ def roof_tops(doc: dict, elevations, ids: set | None = None) -> dict:
     roofs = [e for e in doc.get("structure") or []
              if e.get("type") == "roof"
              and e.get("kind") in ("gable", "hip", "shed")
-             and not own_height(e) and why_not(e) is None]
+             and not own_height(e) and e.get("zmode") != "beams"
+             and why_not(e) is None]
     if not roofs:
         return {}
     from shapely.geometry import Point, Polygon
@@ -3745,7 +3901,8 @@ def roof_tops(doc: dict, elevations, ids: set | None = None) -> dict:
             # (read solid: its underside is the same — the rafters of a
             # framed core would leave gaps)
             solid = {k: v for k, v in r.items()
-                     if k not in ("layers", "frame", "_hide")}
+                     if k not in ("layers", "frame", "_hide", "cover",
+                                  "pcov", "mslopes", "mribs")}
             for f in roof_faces(solid, roof_base(r, li), wall_t):
                 if roof_layer_of_color(f.get("color")) is None:
                     continue
@@ -3949,7 +4106,42 @@ def _off_own_tops(faces: list, walls: list) -> list:
 
 
 def _roof_faces(r: dict, base: float, wall_t: float = 0.20) -> list:
+    """A roof's faces as its kind builds them — ON BEAMS (roofbeams,
+    09/12/2026) its fills as wide as the beams, and leaning on a wall a
+    hip, a flat… cut at the wall's face (a gable, a shed, a butterfly stop
+    there by themselves)."""
+    if r.get("zmode") == "beams" and r.get("kind") != "canopy":
+        wall_t = float(r.get("bw", 0.15))
+    if r.get("ow"):
+        from . import roofbeams as RB
+        if RB.needs_cut(r):
+            return RB.leaning(r, base, wall_t, _roof_faces_built)
+    return _roof_faces_built(r, base, wall_t)
+
+
+def _roof_faces_built(r: dict, base: float, wall_t: float = 0.20) -> list:
     kind = r.get("kind", "flat")
+    if kind == "canopy":
+        # a CANOPY, an awning, a pergola (PLANO_TELHADOS_2 R4, 07/12/2026
+        # — canopy.py): off a wall's face or on its posts
+        from . import canopy as CN
+        return CN.faces(r, base)
+    if r.get("cover") == "glass":
+        # «Covering: Glass» (PLANO_TELHADOS_2 R2, 05/12/2026): the same
+        # roof, glazing on its slopes (roofglass.py)
+        from . import roofglass as RG
+        if RG.glazed(r):
+            return RG.faces(r, base, wall_t)
+    if kind == "tower":
+        # a TOWER's (PLANO_TELHADO_TORRE_VIGAS T, 09/12/2026 — rooftower):
+        # cone, bell or dome, smooth or faceted, over a round room
+        from . import rooftower as RT
+        return RT.faces(r, base, wall_t)
+    if kind == "profile":
+        # a PROFILE roof (PLANO_TELHADOS_2 R3, 06/12/2026 — roofprofile.py):
+        # its section swept along it, each slope its own covering
+        from . import roofprofile as RPF
+        return RPF.faces(r, base, wall_t)
     t = float(r.get("t", 0.20))
     o = float(r.get("overhang", 0.0))
     if kind == "flat":
@@ -3960,16 +4152,22 @@ def _roof_faces(r: dict, base: float, wall_t: float = 0.20) -> list:
             poly = poly.buffer(o, join_style=2)
         poly = orient(poly, 1.0)
         outer = list(poly.exterior.coords)[:-1]
-        faces = _faces(W.solid({"outer": outer, "holes": []}, base,
-                               base + t), FLAT_COLOR)
         ph, pt = float(r.get("parapet", 0.0)), float(r.get("pt", 0.15))
         inner = poly.buffer(-pt, join_style=2) if ph > 1e-6 else None
-        if inner is not None and inner.geom_type == "Polygon" \
-                and inner.area > 0.1:                # the parapet: a ring
+        ringed = inner is not None and inner.geom_type == "Polygon" \
+            and inner.area > 0.1
+        # glass (R2): the glazing inside the parapet, the parapet from
+        # the roof's underside up
+        glass = bool(r.get("_glass")) and ringed
+        slab = list(orient(inner, 1.0).exterior.coords)[:-1] if glass \
+            else outer
+        faces = _faces(W.solid({"outer": slab, "holes": []}, base,
+                               base + t), FLAT_COLOR)
+        if ringed:                                   # the parapet: a ring
             hole = list(orient(inner, 1.0).exterior.coords)[:-1]
             ring = {"outer": outer, "holes": [list(reversed(hole))]}
-            faces += _faces(W.solid(ring, base + t, base + t + ph),
-                            GABLE_COLOR)
+            faces += _faces(W.solid(ring, base if glass else base + t,
+                                    base + t + ph), GABLE_COLOR)
         return faces
     if kind in ("gable", "hip") and pitched_plan(r) != "rect":
         # an L (roof_l.py — his go 2026-10-16, Badis's permit); any other
@@ -3993,6 +4191,13 @@ def _roof_faces(r: dict, base: float, wall_t: float = 0.20) -> list:
     ang = math.radians(float(r.get("slope", 30.0)))
     tan, dz = math.tan(ang), t / math.cos(ang)
     go = float(r.get("go", o))       # the gable ends' overhang
+    # the sides AGAINST A WALL (a porch on beams leaning on the house —
+    # roofbeams «ow»): no overhang there, no gable end, no eave wedge
+    ag = set()
+    if r.get("ow"):
+        from . import roofbeams as RB
+        ag = RB.against(r, (cx, cy), ux, uy, A, B)
+    r = dict(r, _ag=ag) if ag else r
 
     def P(x, y, z):
         return (cx + ux[0] * x + uy[0] * y, cy + ux[1] * x + uy[1] * y, z)
@@ -4005,7 +4210,10 @@ def _roof_faces(r: dict, base: float, wall_t: float = 0.20) -> list:
     if kind == "mansard":
         return _mansard_roof(r, base, A, B, o, ang, t, P)
     if kind == "gable":
-        Y, X = B + o, A + go
+        # (its extents each side: the overhang, none against a wall)
+        Y0, Y1 = B + (0.0 if "-y" in ag else o), B + (0.0 if "+y" in ag else o)
+        X0, X1 = A + (0.0 if "-x" in ag else go), A + (0.0 if "+x" in ag
+                                                        else go)
         # each side its own slope (slope2 — the same when none) and its
         # eave h1 / h2 over the walls' top (eave2 — both 0 when none): the
         # ridge at ym across
@@ -4021,13 +4229,14 @@ def _roof_faces(r: dict, base: float, wall_t: float = 0.20) -> list:
         yt = ym + (d2 - d1) / (t1 + t2)
         # counter-clockwise in (y, z): along the underside, up the eave,
         # back along the top
-        section = [(-Y, zb(-Y)), (ym, zb(ym)), (Y, zb(Y)), (Y, zb(Y) + d2),
+        section = [(-Y0, zb(-Y0)), (ym, zb(ym)), (Y1, zb(Y1)),
+                   (Y1, zb(Y1) + d2),
                    (yt, zb(yt) + (d1 if yt <= ym else d2)),
-                   (-Y, zb(-Y) + d1)]
-        faces = _layered_sweep(r, [(-Y, zb(-Y)), (ym, zb(ym)),
-                                   (Y, zb(Y))], -X, X, P, A, B, ym,
+                   (-Y0, zb(-Y0) + d1)]
+        faces = _layered_sweep(r, [(-Y0, zb(-Y0)), (ym, zb(ym)),
+                                   (Y1, zb(Y1))], -X0, X1, P, A, B, ym,
                                base=base, wall_t=wall_t) \
-            if layered_roof(r) else _sweep(section, -X, X, P, ROOF_COLOR)
+            if layered_roof(r) else _sweep(section, -X0, X1, P, ROOF_COLOR)
         gaps = _truss_gaps(r, A, wall_t)
         # the gable walls: a triangle on each end wall, as thick as it —
         # 2 mm under the roof and 1 mm off the wall's faces (no coplanar
@@ -4039,15 +4248,15 @@ def _roof_faces(r: dict, base: float, wall_t: float = 0.20) -> list:
         tri += [(B - d / t2, base - 0.001)] if h2 < 1e-9 else \
             [(B - 0.001, base - 0.001), (B - 0.001, zb(B - 0.001) - d)]
         tri.append((ym, zb(ym) - d))
-        faces += _sweep(tri, A - wall_t + 0.001, A - 0.001, P, GABLE_COLOR)
-        faces += _sweep(tri, -A + 0.001, -A + wall_t - 0.001, P,
-                        GABLE_COLOR)
+        faces += _end_walls(tri, A, wall_t, P, r)
         # the EAVE walls up to the roof's underside: it passes over their
         # outer top edge, so a wedge was left open over their thickness —
         # seen in the sections (a customer's report, 2026-10-13)
         blk = _block_color(r)
-        faces += _eave_wedge(+1, B, wall_t, base, zb, d, A, P, gaps, blk)
-        faces += _eave_wedge(-1, B, wall_t, base, zb, d, A, P, gaps, blk)
+        for side in (+1, -1):
+            if ("+y" if side > 0 else "-y") not in ag:
+                faces += _eave_wedge(side, B, wall_t, base, zb, d, A, P,
+                                     gaps, blk)
         return faces
     # a hip roof IN LAYERS — with rafters (roof_hip.py, fase 4d)
     if layered_roof(r):
@@ -4093,8 +4302,13 @@ def roof_count(doc: dict, elevations, r: dict) -> dict:
     m² — along its top)], and a framed core's "rafters" (n), "rafter_m",
     "ridge_m", "fill" (m³), "kind", "depth"} — {} when it is not built in
     layers."""
-    if not layered_roof(r):
-        return {}
+    if r.get("kind") == "tower":
+        # a TOWER's (rooftower, 09/12/2026): its layers, radial rafters
+        from .rooftower import layered as _tower_layered
+        if not _tower_layered(r):
+            return {}
+    elif not layered_roof(r) or r.get("cover") == "glass":
+        return {}                  # (a glass roof: roof_glass_count)
     li = levels_info(doc, elevations).get(r["level"])
     if li is None:
         return {}
@@ -4103,6 +4317,26 @@ def roof_count(doc: dict, elevations, r: dict) -> dict:
     c: dict = {}
     roof_faces(dict(r, _count=c), roof_base(r, li), wall_t)
     return c
+
+
+def roof_glass_count(doc: dict, elevations, r: dict) -> dict:
+    """A GLASS roof's quantities (R2, 05/12/2026): {"area" (m², along its
+    slopes), "glass", "panel" (m²), "bars_m" (m of glazing bar)} — {}
+    when it is not glass."""
+    from . import roofglass as RG
+    from . import roofprofile as RPF
+    prof = r.get("kind") == RPF.KIND and any(
+        c != "solid" for c in r.get("pcov") or [])
+    if not RG.glazed(r) and not prof:
+        return {}
+    li = levels_info(doc, elevations).get(r["level"])
+    if li is None:
+        return {}
+    wall_t = max((float(w["t"]) for w in doc.get("walls") or []
+                  if w["level"] == r["level"]), default=0.20)
+    if prof:                     # a profile roof's glass slopes (R3)
+        return RPF.count(r, roof_base(r, li), wall_t)
+    return RG.count(r, roof_base(r, li), wall_t)
 
 
 def roof_section_symbols(doc: dict, elevations, r: dict, q,
@@ -4143,6 +4377,49 @@ def roof_section_symbols(doc: dict, elevations, r: dict, q,
     else:
         return None
     blank, lines = [], []
+
+    # what is cut OUT of the roof (TELHADOS 2 «2D-2»): its openings and
+    # skylights, roof windows, chimneys, dormers — no rafter nor
+    # insulation drawn across their void; in the section's own plan (u, v)
+    voids = None
+    try:
+        from shapely.ops import unary_union
+        from . import roofcut as RC
+        from . import roofdormer as DM
+        from . import roofplanes as RP
+        planes = RP.roof_planes(r, roof_base(r, li), wall_t)
+        world = list(RC._hole_polys(r)) + DM.footprints(r, planes)
+        if world:
+            def loc(X, Y):
+                return ((X - o[0]) * ex[0] + (Y - o[1]) * ex[1],
+                        (X - o[0]) * ey[0] + (Y - o[1]) * ey[1])
+            voids = unary_union([Polygon([loc(*c) for c in
+                                          list(g.exterior.coords)[:-1]])
+                                 for g in world if not g.is_empty])
+    except Exception:  # noqa: BLE001 — its openings unread: as before
+        voids = None
+
+    def kept(two, along_x: bool, at: float) -> list:
+        """``two`` (a section polygon: (y, z) cut at x = at, or (x, z) cut
+        at y = at) without the stretches over a void."""
+        if voids is None or voids.is_empty:
+            return [two]
+        ln = LineString([(at, -1e4), (at, 1e4)] if along_x
+                        else [(-1e4, at), (1e4, at)])
+        hit = ln.intersection(voids)
+        ivs = []
+        for seg in getattr(hit, "geoms", [hit]):
+            if seg.geom_type == "LineString" and seg.length > 1e-4:
+                cs = [c[1] if along_x else c[0] for c in seg.coords]
+                ivs.append((min(cs), max(cs)))
+        if not ivs:
+            return [two]
+        from shapely.geometry import box as sbox
+        g = Polygon(two)
+        for a, b in ivs:
+            g = g.difference(sbox(a, -1e4, b, 1e4))
+        return [list(p.exterior.coords)[:-1] for p in getattr(
+            g, "geoms", [g]) if p.geom_type == "Polygon" and p.area > 1e-7]
 
     def ring(poly):
         return list(zip(poly, poly[1:] + poly[:1]))
@@ -4189,25 +4466,27 @@ def roof_section_symbols(doc: dict, elevations, r: dict, q,
                 za, zb_ = min(zs), max(zs)
                 if zb_ - za < 1e-4:
                     continue
-                two = [(p["xa"], za), (p["xb"], za), (p["xb"], zb_),
-                       (p["xa"], zb_)]
-                blank.append([(x, qy, z) for x, z in two])
-                lines_2 = ring(two)
-                if p["what"] == "fill":
-                    lines_2 += zigzag(two)
-                elif fr["kind"] == "wood" and p["xb"] - p["xa"] < 0.5:
-                    lines_2 += [(two[0], two[2]), (two[1], two[3])]
-                lines += [((a[0], qy, a[1]), (b[0], qy, b[1]))
-                          for a, b in lines_2]
+                whole = [(p["xa"], za), (p["xb"], za), (p["xb"], zb_),
+                         (p["xa"], zb_)]
+                for two in kept(whole, False, qy):
+                    blank.append([(x, qy, z) for x, z in two])
+                    lines_2 = ring(two)
+                    if p["what"] == "fill":
+                        lines_2 += zigzag(two)
+                    elif fr["kind"] == "wood" and p["xb"] - p["xa"] < 0.5 \
+                            and len(two) == 4:
+                        lines_2 += [(two[0], two[2]), (two[1], two[3])]
+                    lines += [((a[0], qy, a[1]), (b[0], qy, b[1]))
+                              for a, b in lines_2]
         else:
             if not p["xa"] + 1e-9 < qx < p["xb"] - 1e-9:
                 continue
-            two = list(p["sec"])
-            blank.append([(qx, y, z) for y, z in two])
-            lines_2 = ring(two) + (zigzag(two) if p["what"] == "fill"
-                                   else [])
-            lines += [((qx, a[0], a[1]), (qx, b[0], b[1]))
-                      for a, b in lines_2]
+            for two in kept(list(p["sec"]), True, qx):
+                blank.append([(qx, y, z) for y, z in two])
+                lines_2 = ring(two) + (zigzag(two) if p["what"] == "fill"
+                                       else [])
+                lines += [((qx, a[0], a[1]), (qx, b[0], b[1]))
+                          for a, b in lines_2]
     if not blank:
         return None
     return {"blank": [[P(*c) for c in poly] for poly in blank],
@@ -4759,10 +5038,72 @@ def _rafters(r: dict, fr: dict, bot: list, top: list, x0: float, x1: float,
 
 def _block_color(r: dict) -> tuple:
     """The eave walls' fill up to a roof: wood blocking under a framed
-    roof (``BLOCK_COLOR``), the wall's own else."""
+    roof (``BLOCK_COLOR``), the wall's own else — over BEAMS (a porch,
+    roofbeams), timber blocking as a pergola's («Wood»)."""
     from .framing import clean_frame
+    if (r or {}).get("zmode") == "beams":
+        from .roofbeams import BOARD_COLOR
+        return BOARD_COLOR
     return BLOCK_COLOR if layered_roof(r) and \
         clean_frame(r.get("frame")) is not None else GABLE_COLOR
+
+
+def _end_mode(r: dict) -> str:
+    """A rectangle roof's ends (and a shed's high wall, a butterfly's eave
+    walls): "wall", "glass", "open" — a glass roof's «End walls» (R2) —
+    or, ON BEAMS with no wall there, "open" / "boarded" / "glass"
+    (roofbeams «gend», 09/12/2026)."""
+    g = (r or {}).get("_glass")
+    if g:
+        return g.get("gend", "wall")
+    if (r or {}).get("zmode") == "beams":
+        from .roofbeams import gend
+        return gend(r)
+    return "wall"
+
+
+def _end_glass() -> dict:
+    """A solid roof's glazed ends' settings (on beams): the glass roof's
+    defaults — a dark frame, clear glass."""
+    from . import roofglass as RG
+    return dict(RG.DEFAULTS, cover="glass")
+
+
+def _glass_along(g, A, B, wall_t, base, ztop, P, side: int = +1) -> list:
+    """GLASS along a roof's side, on its wall's / beam's middle, from its
+    top up to ``ztop`` (a shed's high side, a butterfly's eave), its bars
+    as the glass roof's: ``side`` +1 the +y side, −1 the other (turned
+    half round, so its faces still look out)."""
+    from shapely.geometry import box as _box
+    from . import roofglass as RG
+    xa, xb = -A + wall_t, A - wall_t
+    if ztop <= base + 0.01 or xb <= xa:
+        return []
+    ym_ = side * (B - wall_t / 2)
+    o0 = P(0.0, 0.0, 0.0)
+
+    def Ph(s, c, z):
+        return P(side * s, ym_ + side * c, z)
+
+    def dh(ds, dz, dc):
+        q = P(side * ds, side * dc, dz)
+        return (q[0] - o0[0], q[1] - o0[1], q[2] - o0[2])
+    wd = RG.wall_depth(g, wall_t)
+    return RG.glaze(_box(xa, base - 0.001, xb, ztop), Ph, dh,
+                    dict(g, gd=wd, gop="none", _pat=None), c0=-wd / 2)
+
+
+def _boards_along(B, base, zb, d, A, wall_t, P, side: int = +1) -> list:
+    """Timber BOARDS closing a roof's side over a beam (a shed's high side,
+    a butterfly's eave — «Boarded» on beams): on the beam's outer half,
+    from its top up to the roof's underside, between the ends."""
+    from .roofbeams import BOARD_COLOR, BOARD_T
+    yo = side * (B - 0.001)
+    yi = side * (B - min(BOARD_T, wall_t - 0.002))
+    lo, hi = (yi, yo) if side > 0 else (yo, yi)
+    quad = [(lo, base - 0.001), (hi, base - 0.001), (hi, zb(hi) - d),
+            (lo, zb(lo) - d)]
+    return _sweep(quad, -A + 0.001, A - 0.001, P, BOARD_COLOR)
 
 
 def _eave_wedge(side, B, wall_t, base, zb, d, A, P, gaps=None,
@@ -4787,37 +5128,88 @@ def _eave_wedge(side, B, wall_t, base, zb, d, A, P, gaps=None,
     return out
 
 
+def _end_walls(poly, A, wall_t, P, r) -> list:
+    """A rectangle roof's two END walls up to it (a gable's triangle, a
+    shed's trapezoid, a butterfly's V), in (y, z), at x = ±A: the wall's
+    fill — or, on a GLASS roof (R2, 05/12/2026), glass or nothing as its
+    «Gable ends» say. ON BEAMS (roofbeams): open, boarded or glass — and
+    none at an end against a wall (the house's own wall is there)."""
+    ag = (r or {}).get("_ag") or set()
+    mode = _end_mode(r)
+    out = []
+    for side in (+1, -1):
+        if ("+x" if side > 0 else "-x") in ag or mode == "open":
+            continue
+        if mode == "wall":
+            got = _sweep(poly, A - wall_t + 0.001, A - 0.001, P,
+                         GABLE_COLOR) if side > 0 else \
+                _sweep(poly, -A + 0.001, -A + wall_t - 0.001, P, GABLE_COLOR)
+            if (r or {}).get("_glass"):
+                # (a glass roof's «End walls: Wall», asked for: kept at its
+                # own height too — #133, 14/12/2026; a solid roof's, as
+                # ever, not)
+                for f in got:
+                    f["_end"] = True
+            out += got
+        elif mode == "boarded":
+            from .roofbeams import BOARD_COLOR, BOARD_T
+            bt = min(BOARD_T, wall_t - 0.002)
+            out += _sweep(poly, A - bt, A - 0.001, P, BOARD_COLOR) \
+                if side > 0 else \
+                _sweep(poly, -A + 0.001, -A + bt, P, BOARD_COLOR)
+        else:                                        # glass
+            from . import roofglass as RG
+            g = (r or {}).get("_glass") or _end_glass()
+            out += RG.end_faces(poly, side * (A - wall_t / 2), P, g, wall_t)
+    return out
+
+
 def _shed_roof(base, A, B, o, go, tan, dz, wall_t, P, r=None) -> list:
     """One slope, low on −y: its underside passes through the low wall's
     outer top edge. The end walls rise to it (a trapezoid each) and the
     high wall goes up under it — 2 mm under the roof, 1 mm off the walls'
-    faces (nothing coplanar)."""
-    Y, X = B + o, A + go
+    faces (nothing coplanar). Against a wall (``_ag``, on beams): no
+    overhang, no end wall, no high wall, no wedge on that side."""
+    ag = (r or {}).get("_ag") or set()
+    Y0, Y1 = B + (0.0 if "-y" in ag else o), B + (0.0 if "+y" in ag else o)
+    X0, X1 = A + (0.0 if "-x" in ag else go), A + (0.0 if "+x" in ag else go)
 
     def zb(y):
         return base + (y + B) * tan
-    faces = _layered_sweep(r, [(-Y, zb(-Y)), (Y, zb(Y))], -X, X, P,
+    faces = _layered_sweep(r, [(-Y0, zb(-Y0)), (Y1, zb(Y1))], -X0, X1, P,
                            A, B, base=base, wall_t=wall_t) \
         if r and layered_roof(r) else \
-        _sweep([(-Y, zb(-Y)), (Y, zb(Y)), (Y, zb(Y) + dz),
-                (-Y, zb(-Y) + dz)], -X, X, P, ROOF_COLOR)
+        _sweep([(-Y0, zb(-Y0)), (Y1, zb(Y1)), (Y1, zb(Y1) + dz),
+                (-Y0, zb(-Y0) + dz)], -X0, X1, P, ROOF_COLOR)
     d = 0.002
     y0 = -B + 2 * d / tan                  # where the end wall starts
     y1 = B - 0.001
     trap = [(y0, base - 0.001), (y1, base - 0.001), (y1, zb(y1) - d),
             (y0, zb(y0) - d)]
-    faces += _sweep(trap, A - wall_t + 0.001, A - 0.001, P, GABLE_COLOR)
-    faces += _sweep(trap, -A + 0.001, -A + wall_t - 0.001, P, GABLE_COLOR)
+    faces += _end_walls(trap, A, wall_t, P, r)
     # the high wall, between the end walls
     h0 = B - wall_t + 0.001
     high = [(h0, base - 0.001), (y1, base - 0.001), (y1, zb(y1) - d),
             (h0, zb(h0) - d)]
     gaps = _truss_gaps(r, A, wall_t) if r else None
-    for xa, xb in gaps or [(-A + wall_t, A - wall_t)]:
-        faces += _sweep(high, xa, xb, P, GABLE_COLOR)
+    g = (r or {}).get("_glass")
+    mode = _end_mode(r)
+    if "+y" in ag:
+        pass                               # the house's wall is its high wall
+    elif mode == "boarded":
+        faces += _boards_along(B, base, zb, d, A, wall_t, P)
+    elif mode == "glass":
+        # a glass roof's ends glass (R2): its high wall too — a clerestory
+        # under the high eave (open: nothing)
+        faces += _glass_along(g or _end_glass(), A, B, wall_t, base,
+                              zb(y1) - d, P)
+    elif mode == "wall":
+        for xa, xb in gaps or [(-A + wall_t, A - wall_t)]:
+            faces += _sweep(high, xa, xb, P, GABLE_COLOR)
     # the low wall up to the roof's underside (see _eave_wedge)
-    faces += _eave_wedge(-1, B, wall_t, base, zb, d, A, P, gaps,
-                         _block_color(r) if r else GABLE_COLOR)
+    if "-y" not in ag:
+        faces += _eave_wedge(-1, B, wall_t, base, zb, d, A, P, gaps,
+                             _block_color(r) if r else GABLE_COLOR)
     return faces
 
 
@@ -4826,24 +5218,38 @@ def _butterfly_roof(base, A, B, o, go, tan, dz, wall_t, P,
     """A BUTTERFLY roof (0.15.0, B6): two slopes falling to a valley along
     the middle (x), its underside on the walls' top there, high at the
     eaves. The eave walls rise to it, the end walls get its V (two
-    triangles) — 2 mm under the roof, 1 mm off the walls' faces."""
-    Y, X = B + o, A + go
+    triangles) — 2 mm under the roof, 1 mm off the walls' faces. Against
+    a wall (``_ag``, on beams): no overhang, no wall on that side."""
+    ag = (r or {}).get("_ag") or set()
+    Y0, Y1 = B + (0.0 if "-y" in ag else o), B + (0.0 if "+y" in ag else o)
+    X0, X1 = A + (0.0 if "-x" in ag else go), A + (0.0 if "+x" in ag else go)
 
     def zb(y):
         return base + abs(y) * tan
-    section = [(-Y, zb(-Y)), (0, zb(0)), (Y, zb(Y)), (Y, zb(Y) + dz),
-               (0, zb(0) + dz), (-Y, zb(-Y) + dz)]
-    faces = _layered_sweep(r, [(-Y, zb(-Y)), (0, zb(0)), (Y, zb(Y))], -X, X,
-                           P, A, B) if r and layered_roof(r) else \
-        _sweep(section, -X, X, P, ROOF_COLOR)
+    section = [(-Y0, zb(-Y0)), (0, zb(0)), (Y1, zb(Y1)), (Y1, zb(Y1) + dz),
+               (0, zb(0) + dz), (-Y0, zb(-Y0) + dz)]
+    faces = _layered_sweep(r, [(-Y0, zb(-Y0)), (0, zb(0)), (Y1, zb(Y1))],
+                           -X0, X1, P, A, B) if r and layered_roof(r) else \
+        _sweep(section, -X0, X1, P, ROOF_COLOR)
     d = 0.002
     b2 = B - 0.001
     for tri in ([(0.0, base - 0.001), (b2, base - 0.001), (b2, zb(b2) - d)],
                 [(-b2, base - 0.001), (0.0, base - 0.001), (-b2, zb(-b2) - d)]):
-        faces += _sweep(tri, A - wall_t + 0.001, A - 0.001, P, GABLE_COLOR)
-        faces += _sweep(tri, -A + 0.001, -A + wall_t - 0.001, P, GABLE_COLOR)
-    # the eave walls up to its underside (high there), between the ends
+        faces += _end_walls(tri, A, wall_t, P, r)
+    # the eave walls up to its underside (high there), between the ends —
+    # on beams as its ends say (open, boarded…), none against a wall
+    mode = _end_mode(r)
     for side in (+1, -1):
+        if ("+y" if side > 0 else "-y") in ag or (
+                mode == "open" and (r or {}).get("zmode") == "beams"):
+            continue                 # (a glass roof's eave walls: as ever)
+        if mode == "boarded":
+            faces += _boards_along(B, base, zb, d, A, wall_t, P, side)
+            continue
+        if mode == "glass" and (r or {}).get("zmode") == "beams":
+            faces += _glass_along(_end_glass(), A, B, wall_t, base,
+                                  zb(B - 0.001) - d, P, side)
+            continue
         yo, yi = side * (B - 0.001), side * (B - wall_t + 0.001)
         lo, hi = (yi, yo) if side > 0 else (yo, yi)
         quad = [(lo, base - 0.001), (hi, base - 0.001), (hi, zb(hi) - d),
@@ -4996,7 +5402,18 @@ def roof_corners(corners, kind: str) -> list:
     roof's, the rectangle round them (turned with them) — but a hip or
     gable one over an L at right angles keeps the L (roof_l.py), and over
     any other plan its outline (roof_any.py: T, U, oblique… — 0.12.0)."""
+    if kind == "canopy":                 # (R4: its first side the wall's)
+        from . import canopy as CN
+        return [[round(p[0], 4), round(p[1], 4)] for p in CN.ccw(corners)]
     pts = _ccw([tuple(p) for p in corners])
+    if kind == "tower":
+        # (T: its round outline, as it is — any other, the circle round it)
+        from . import rooftower as RT
+        if len(pts) < 12:
+            got = RT.round_of(pts)
+            if got is not None:
+                return RT.ring(*got)
+        return [[round(p[0], 4), round(p[1], 4)] for p in pts]
     if kind in ("gable", "hip"):
         from . import roof_any, roof_l
         fr = roof_l.frame(pts)
@@ -6589,6 +7006,25 @@ def _on_offset(face, seg, off: float) -> bool:
         abs(seg.project((p[0], p[1]))[1] - off) < 1e-5 for p in loop)
 
 
+#: the last levels' wall plans read by ``wall_bay`` / ``bay_faces``
+_PLANS_SEEN: list = []
+
+
+def _level_plans(mine: list) -> dict:
+    """``W.plan(mine)`` — kept for the same walls (their repr): an
+    opening's grip asked for its bay at every step of a drag, the level's
+    corners worked out twice a step, ~450 ms on his corporate building
+    (09/12/2026, PLANO_TEMPO_REAL.md). Its callers only read it."""
+    key = repr(mine)
+    for k, plans in _PLANS_SEEN:
+        if k == key:
+            return plans
+    plans = W.plan(mine)
+    _PLANS_SEEN.insert(0, (key, plans))
+    del _PLANS_SEEN[4:]
+    return plans
+
+
 def wall_bay(doc: dict, wall: dict, pos: float,
              face: float | None = None) -> tuple:
     """(s0, s1) along a straight wall: the stretch of its FACE an opening
@@ -6603,7 +7039,7 @@ def wall_bay(doc: dict, wall: dict, pos: float,
         from shapely.geometry import LineString, Polygon
         from shapely.ops import unary_union
         mine = [x for x in doc["walls"] if x["level"] == wall["level"]]
-        plans = W.plan(mine)
+        plans = _level_plans(mine)
         others = [Polygon(pc["outer"]).buffer(0.002)
                   for wid, pcs in plans.items() if wid != wall["id"]
                   for pc in pcs]
@@ -6651,7 +7087,7 @@ def bay_faces(doc: dict, wall: dict, pos: float) -> tuple:
         from shapely.geometry import LineString, Polygon
         from shapely.ops import unary_union
         mine = [x for x in doc["walls"] if x["level"] == wall["level"]]
-        plans = W.plan(mine)
+        plans = _level_plans(mine)
         raw = [Polygon(pc["outer"])
                for wid, pcs in plans.items() if wid != wall["id"]
                for pc in pcs]
@@ -6717,13 +7153,23 @@ def wall_live(doc: dict, elevations, wall_id: str, openings: list):
 
 
 def walls_live(doc: dict, elevations, wall_ids, openings: list,
-               cache: dict | None = None) -> dict:
+               cache: dict | None = None, near=None,
+               drops_cache: dict | None = None) -> dict:
     """{wall id: ``wall_parts``} of several walls — the joins, the drops
     and the ramps read ONCE per level (a grip dragged: three walls each
     reading them made a step 150 ms, his model, 2026-10-12). ``cache``: a
     dict kept through one drag of a door's / window's bar — the level's
     joins and drops (20 ms of 61 walls) read once, while its walls and
-    slabs stay as they are (0.15.0, C2)."""
+    slabs stay as they are (0.15.0, C2). ``near``: the walls (ids) that
+    can touch ``wall_ids`` — the level read with them alone (its joins,
+    drops and frames: ~330 ms of 119 walls on his corporate building at
+    every change of a wall's window; tempo real item 3, 11/12/2026).
+    Its DROPS (an outside wall through its slab) are the whole level's — a
+    wall is «outside» by the level's contour: with ``drops_cache`` (a dict
+    kept while the window is open) read once from all its walls, and again
+    if a wall's Base changes."""
+    if near is not None and drops_cache is None:
+        drops_cache = {}                # (right, if not quick: all read)
     # (a framed wall at a pitched roof's gable end: up to the roof)
     doc = with_roof_tops(doc, elevations, wall_ids)
     info = levels_info(doc, elevations)
@@ -6736,7 +7182,8 @@ def walls_live(doc: dict, elevations, wall_ids, openings: list,
         if lid not in info:
             continue
         li = info[lid]
-        mine = [x for x in doc["walls"] if x["level"] == lid]
+        mine = [x for x in doc["walls"] if x["level"] == lid
+                and (near is None or x["id"] in near or x["id"] in want)]
         slabs = [e for e in doc.get("structure") or []
                  if e.get("type") == "slab" and e["level"] == lid
                  and not e.get("block") and not e.get("ceiling")]
@@ -6752,9 +7199,21 @@ def walls_live(doc: dict, elevations, wall_ids, openings: list,
             plans, drops, caps, fix = got[1], got[2], got[3], got[4]
         else:
             plans, found = W.corners(mine)
-            drops = wall_drops(_drop_walls(mine), plans, slabs, li["slab"],
-                               _depth_under(doc, info, lid), opened,
-                               _has_below(info, lid))
+            if near is not None and drops_cache is not None:
+                key = (lid, tuple(sorted(
+                    (x["id"], repr(x.get("base"))) for x in mine
+                    if x["id"] in want)))
+                if key not in drops_cache:
+                    every = [x for x in doc["walls"] if x["level"] == lid]
+                    drops_cache[key] = wall_drops(
+                        _drop_walls(every), W.corners(every)[0], slabs,
+                        li["slab"], _depth_under(doc, info, lid), opened,
+                        _has_below(info, lid))
+                drops = drops_cache[key]
+            else:
+                drops = wall_drops(_drop_walls(mine), plans, slabs,
+                                   li["slab"], _depth_under(doc, info, lid),
+                                   opened, _has_below(info, lid))
             caps = CC.caps(mine, plans, found, li["z0"], li["under"])
             fix = frame_marks(doc, lid, mine, plans)     # (4a)
             if cache is not None:
@@ -6786,10 +7245,12 @@ def walls_live(doc: dict, elevations, wall_ids, openings: list,
     return out
 
 
-def elements_live(doc: dict, elevations, ids) -> dict:
+def elements_live(doc: dict, elevations, ids, direct: bool = True) -> dict:
     """{id: faces} of these columns / beams / slabs, as ``build`` makes
     them — built from their levels only (a grip dragged). The walls are
-    read only when a slab is in it (they trim it); no openings."""
+    read only when a slab is in it (they trim it); no openings.
+    ``direct`` (curtains alone): their faces as ``build`` makes them, from
+    what it hands them — not through it (False: through it, the tests')."""
     want = set(ids)
     st = doc.get("structure") or []
     mine = [e for e in st if e["id"] in want]
@@ -6799,16 +7260,35 @@ def elements_live(doc: dict, elevations, ids) -> dict:
     slabs = any(e["type"] in ("slab", "guard", "roof") for e in mine)
     # (a glass grid in an Opening: its opening and wall)
     # (a profile too: a room's walls are its path, its doors cut it)
-    glaz = any(e["type"] in ("glazing", "profile", "copy") for e in mine)
+    glaz = any(e["type"] in ("glazing", "profile", "copy", "drapery")
+               for e in mine)
     # every SLAB stays in: the level above's slab sets where a column «to
     # the slab» stops (levels_info) — without it the live column jumped up
     # and down while a face was dragged (his screen, 2026-10-12)
+    # (a curtain: every column, every ceiling of its level too — they are
+    # in «lids»)
     sub = dict(doc, structure=[e for e in st if e["level"] in lids
                                or e.get("type") in ("ramp", "stair", "slab")],
                walls=[w for w in doc.get("walls") or []
                       if (slabs or glaz) and w["level"] in lids],
                openings=list(doc.get("openings") or []) if glaz else [])
     out: dict = {}
+    if direct and mine and all(e["type"] == "drapery" for e in mine):
+        # CURTAINS alone (a grip dragged — tempo real 18/12/2026: ~110 ms a
+        # step on a 9 m curtain): ``build`` hands a curtain the document as
+        # built (``with_roof_tops``) and its levels, nothing else — its
+        # level's walls' joins, drops and foundations were worked out at
+        # every step for nothing (~15 ms)
+        from . import interior as IN
+        d2 = with_roof_tops(sub, elevations)
+        info = levels_info(d2, elevations)
+        for e in d2.get("structure") or []:
+            if e["id"] in want and e["level"] in info \
+                    and why_not(e) is None:
+                faces = list(IN.faces(e, d2, info))
+                if faces:                # (``build`` leaves out a bare one)
+                    out[e["id"]] = out.get(e["id"], []) + faces
+        return out
     for e in build(sub, elevations, only=want):
         # (a layered slab's floors, one per room, go with it)
         if e["id"] in want and e.get("kind") != "wall":
@@ -7040,14 +7520,31 @@ def build(doc: dict, elevations, only: set | None = None) -> list[dict]:
                             "faces": pat[1]})
         els = [e for e in struct if e["level"] == lid and why_not(e) is None]
         # columns
+        cregs = None                   # (its roofs' tops: once, if asked)
         for c in (e for e in els if e["type"] == "column" and not skip(e)):
-            bot, top = column_span(doc, info, lid, c, floors)
+            rf = None
+            if c.get("on") == "roof":
+                if cregs is None:
+                    cregs = roof_regions(doc, lid, z0, under, mine)
+                rf = column_on_roof(doc, info, lid, c, cregs)
+            bot, top = column_span(doc, info, lid, c, floors, cregs)
             sh = FIT_SHRINK if c.get("fit") else SHRINK
             piece = {"outer": _ccw(column_outline(c, sh)),
                      "holes": column_holes(c)}
             if top - bot < 0.05:
                 continue
-            out.append(dict(_el(c, lid, _column_faces(c, piece, bot, top)),
+            if rf is not None:
+                # STANDING ON THE ROOF (R5, 07/12/2026): built from under
+                # the roof's lowest point under it, then cut along the
+                # roof's top (its base over it; 1 mm at the least)
+                from . import onroof as OR
+                lift = max(float(c.get("base", 0.0)), OR.GAP)
+                low = min(bot, rf[1] + lift) - 0.05
+                faces = OR.footed(_column_faces(c, piece, low, top), rf[2],
+                                  lift)
+            else:
+                faces = _column_faces(c, piece, bot, top)
+            out.append(dict(_el(c, lid, faces),
                             inwall=in_one_wall(c, mine)))
         # beams: joined among themselves like walls
         beams = [e for e in els if e["type"] == "beam"]
@@ -7160,15 +7657,19 @@ def build(doc: dict, elevations, only: set | None = None) -> list[dict]:
                 # it (PLANO_PISOS_BARROTES D5 — the rim at their inner face)
                 rimcut = _outside_cut(mine, plans, drops) \
                     if slab_frame(s) is not None else None
-                main, floors = slab_layered_faces(LV.mark(doc, "slab", s),
-                                                  parts, top, wallfoot,
-                                                  rooms, rimcut)
+                # (its rooms' floors: their own name — «floors» is every
+                # level's height, the next levels' columns stop under it;
+                # a layered slab took it over: the next column crashed the
+                # build, or lost its 1 cm under the slab, 11/12/2026)
+                main, room_floors = slab_layered_faces(
+                    LV.mark(doc, "slab", s), parts, top, wallfoot, rooms,
+                    rimcut)
                 out.append(_el(s, lid, main))
                 # each room's floor its own piece: «Floor · Kitchen», its
                 # own material (materials.py, kind «floor»). A group of the
                 # SLAB (its id: hidden, shown, levelled with it) that knows
                 # its room («floor»)
-                for room, faces in floors:
+                for room, faces in room_floors:
                     out.append(dict(_el(s, lid, faces),
                                     name=f"Floor · {room['name']}",
                                     floor=floor_id(s["id"], room)))
@@ -7218,9 +7719,31 @@ def build(doc: dict, elevations, only: set | None = None) -> list[dict]:
         topped = [w for w in mine if W.top_of(w) is not None
                   or shape_now(w) is not None]
         for r in (e for e in els if e["type"] == "roof" and not skip(e)):
-            rf = roof_faces(LV.mark(doc, "roof", r), roof_base(r, li),
-                            wall_t)
-            if topped and r.get("kind") not in ("flat", "hidden"):
+            rm = LV.mark(doc, "roof", r)
+            if r.get("gtr") or r.get("dpa"):
+                # (its downpipes go down to the ground, or a roof below —
+                # R6: the build knows them, the roof alone does not)
+                from . import roofdrain as RD
+                if RD.active(r):
+                    rm = dict(rm, _foot=RD.foot_fn(doc, elevations,
+                                                   r["id"]))
+            if r.get("kind") == "canopy" and r.get("cwall"):
+                # (a canopy's braces / rods off its wall's doors and
+                # windows — R4: the build knows them, the canopy alone not)
+                from . import canopy as CN
+                rm = dict(rm, _gaps=CN.gaps(r, doc),
+                          _wtop=CN.wall_top(r, doc, li))
+            if r.get("chim"):
+                # (its chimneys stand on the level's floor — R5 lot 2)
+                rm = dict(rm, _z0=li["z0"])
+            if r.get("sol"):
+                # (a flat roof's solar rows look to the project's North or
+                # South — R7 lot 2: the build knows it, the roof alone not)
+                from . import roofsolar as SO
+                rm = dict(rm, _north=SO.north_of(doc))
+            rf = roof_faces(rm, roof_base(r, li), wall_t)
+            if topped and r.get("kind") not in ("flat", "hidden",
+                                                 "canopy"):
                 rf = _off_own_tops(rf, topped)
             out.append(_el(r, lid, rf))
         # ramps: from this level (or the ground) to another (ramps.py)
@@ -7256,12 +7779,15 @@ def build(doc: dict, elevations, only: set | None = None) -> list[dict]:
             ground = GD.ground_fn(doc) if follow else None
             slabs = GD.slabs_of(doc, lid, z0) if any(
                 GD.opt(r, "on") == "auto" for r in gds) else []
-            roofs = GD.roofs_of(doc, lid, under, z0) if any(
-                GD.opt(r, "on") == "roof" for r in gds) else []
+            on_roof = any(GD.opt(r, "on") == "roof" for r in gds)
+            roofs = GD.roofs_of(doc, lid, under, z0) if on_roof else []
+            # (a PITCHED roof under one: its foot follows the slope — R5,
+            # onroof.py, 07/12/2026)
+            regs = roof_regions(doc, lid, z0, under, mine) if on_roof else []
             for r in gds:
                 out.append(_el(r, lid, GD.faces(r, z0, union, ground, slabs,
                                                 roofs, under,
-                                                GD.raised(doc, lid))))
+                                                GD.raised(doc, lid), regs)))
         # glass grids (glazing.py, Pro): free, or filling a wall's Opening
         gzs = [e for e in els if e["type"] == "glazing" and not skip(e)]
         try:
@@ -7271,6 +7797,10 @@ def build(doc: dict, elevations, only: set | None = None) -> list[dict]:
         for r in gzs:
             out.append(_el(r, lid, GZ.faces(
                 r, doc, lambda l_: info[l_]["z0"] if l_ in info else z0)))
+        # curtains and blinds (interior.py): on their openings
+        for r in (e for e in els if e["type"] == "drapery" and not skip(e)):
+            from . import interior as IN
+            out.append(_el(r, lid, IN.faces(r, doc, info)))
         # streets (streets.py, Pro): ALL the level's together — where two
         # meet, the corner is turned round; each keeps its part
         sts_ = [e for e in els if e["type"] == "street"]
@@ -7830,12 +8360,58 @@ def in_one_wall(e: dict, walls: list[dict]) -> bool:
     return False
 
 
+def roof_regions(doc: dict, lid: str, z0: float, under: float,
+                 walls=None) -> list:
+    """The tops of level ``lid``'s roofs, slope by slope (onroof.py — R5,
+    07/12/2026): what a thing «standing on the roof» stands on."""
+    try:
+        from . import onroof as OR
+        return OR.level_regions(doc, lid, z0, under, walls)
+    except Exception:  # noqa: BLE001 — none: it stands as ever
+        return []
+
+
+def column_on_roof(doc: dict, info: dict, lid: str, c: dict,
+                   regs=None):
+    """A column «Stands on: The roof» (R5, 07/12/2026) over one of its
+    level's roofs: (the roof's top at its centre, the lowest roof top
+    under it, the regions) — its base and height are measured from that
+    centre point; None: on its floor, as ever (no key, or no roof under
+    its centre)."""
+    if c.get("on") != "roof" or lid not in info:
+        return None
+    li = info[lid]
+    if regs is None:
+        regs = roof_regions(doc, lid, li["z0"], li["under"])
+    if not regs:
+        return None
+    from . import onroof as OR
+    cx, cy = column_centre(c)
+    ref = OR.z_at(regs, cx, cy)
+    if ref is None:
+        return None
+    try:
+        from shapely.geometry import Polygon
+        got = OR.span(regs, Polygon(column_outline(c, 0.0)).buffer(0))
+    except Exception:  # noqa: BLE001
+        got = None
+    lo = ref if got is None else min(got[0], ref)
+    return ref, lo, regs
+
+
 def column_span(doc: dict, info: dict, lid: str, c: dict,
-                floors=None) -> tuple[float, float]:
+                floors=None, regs=None) -> tuple[float, float]:
     """(foot, top) a column of level ``lid`` is built between — ``build``'s
-    and a grid wall's (its base and capital notch the grid: gridwall.py)."""
+    and a grid wall's (its base and capital notch the grid: gridwall.py).
+    On the ROOF (``column_on_roof``): from the roof's top at its centre."""
     li = info[lid]
     z0, under = li["z0"], li["under"]
+    rf = column_on_roof(doc, info, lid, c, regs)
+    if rf is not None:
+        ref = rf[0]
+        h = (under - z0) if c.get("height", "level") == "level" \
+            else float(c["height"])
+        return ref + float(c.get("base", 0.0)) + SHRINK, ref + h - SHRINK
     if floors is None:
         floors = [v["z0"] for v in info.values()]
     top = (under if c.get("height", "level") == "level"

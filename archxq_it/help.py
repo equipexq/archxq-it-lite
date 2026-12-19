@@ -126,6 +126,26 @@ HELP: dict[str, tuple[str, str]] = {
         "<b>Set by ▸ By heights</b>: just the two elevations it goes "
         "between. <b>Build ▸ Solid</b>: filled down to the floor.<br><br>"
         + RAILING_HELP),
+    # Interior ▸ curtains and blinds: its window's «?» (C5, 18/12/2026)
+    "drapery": (
+        "Curtains & blinds",
+        "A curtain or a blind belongs to its <b>window</b> or door: moved, "
+        "resized or deleted, it follows. By itself it hangs from the "
+        "ceiling (under a cornice) to just over the floor, 20 cm past each "
+        "side; a blind goes in the reveal when it fits.<br><br>"
+        "<b>Model</b>: the curtains (wave, pleats, eyelets, sheer and "
+        "blackout…), the blinds (roller, roman, venetian, honeycomb, "
+        "shutters…). <b>Goes on</b>: one window, the whole wall, around the "
+        "corner, or every window in the room.<br><br>"
+        "<b>Material</b>: the fabric, its heading and folds. <b>Open</b>: "
+        "how open, the leaves. <b>Place and size</b>: where it hangs from "
+        "and down to, how far off the wall. <b>Rod, track and pelmet</b>: "
+        "what holds it.<br><br>"
+        "Selected, its <b>arrows</b> change it live: its ends, its top, its "
+        "foot, how open it is.<br><br>"
+        "On a plan sheet it is drawn as its symbol; the quantities count it "
+        "(<b>Curtains</b>, <b>Blinds</b> — the fabric apart), and it goes to "
+        "IFC as a shading device (Pro)."),
     "glazing": (
         "Grids",
         "Squared glass: a frame round it, a grid of muntins, a pane in "
@@ -221,7 +241,9 @@ HELP: dict[str, tuple[str, str]] = {
         "step's height — or <b>Follows the slope</b>. Railings always "
         "follow it.<br><br>"
         "On the building's roof: <b>Stands on</b> <b>Roof</b> — it stands "
-        "on top of its level's flat roof. <b>Bottom above it</b>: its "
+        "on top of its level's roof — on a pitched one its foot follows "
+        "the slope, and a column can stand there too (its window: "
+        "<b>Stands on</b> <b>The roof</b>). <b>Bottom above it</b>: its "
         "bottom face that high over what it stands on (with Floor: over "
         "the level's zero).<br><br>"
         "An open end that runs into a wall stops at the wall's face. "
@@ -385,7 +407,27 @@ HELP: dict[str, tuple[str, str]] = {
         "wall rise to it. <b>Hidden</b>: the walls go on up as a parapet; "
         "inside, a slab, one or two low slopes of sheets (10°) and a "
         "<b>gutter</b> along each low side — the parapet's height is "
-        "<b>Auto</b> (just over the ridge) or typed.<br><br>Pick the type "
+        "<b>Auto</b> (just over the ridge) or typed.<br><br>"
+        "Beside <b>Roof</b>, the bar has: <b>Opening</b> (drawn over a "
+        "roof, straight down through it), <b>Roof window</b> (a click on a "
+        "slope), <b>Gutters</b> (a click on a roof), <b>Chimney</b> (a "
+        "click on a slope: masonry with its cap, or a metal flue — its top "
+        "60 cm over the roof within 3 m, the roof cut round it; drag its "
+        "grip to move it; its window's fold <b>Chimneys</b>: size, cap, "
+        "top and foot), <b>Dormer</b> (a click on a slope: its front "
+        "there with the window chosen in the library, its own roof — "
+        "Gable, Shed or Flat —, the roof opened under it; clicked on a "
+        "dormer, it takes the bar's and the library's; drag its grip to "
+        "move it; its window's fold <b>Dormers</b>: roof, width, "
+        "front) and <b>Solar</b> (a click on a slope: it fills with solar "
+        "panels — 228×113 or 170×100, portrait or landscape, on rails or "
+        "built in —, 30 cm off its edges and round what stands on it, and "
+        "they rearrange themselves when the roof changes; on a flat roof, "
+        "tilted rows on frames looking to the <b>North</b> or the "
+        "<b>South</b> (the project's), twice their height apart; clicked "
+        "again, they take the bar's; its window's fold <b>Solar panels</b>: "
+        "how many, watts, a flat roof's tilt — the quantities give their "
+        "kWp).<br><br>Pick the type "
         "in the <b>library</b> on the right (with roofs selected, they "
         "change). <b>Slope</b> in degrees; <b>Eaves</b>: how far the "
         "eaves reach past the walls; <b>Gable ends</b>: how far past the "
@@ -773,6 +815,22 @@ HELP: dict[str, tuple[str, str]] = {
         "left out.<br><br>"
         "Double-click its card: its name and category. Its trash: off your "
         "library (the ones placed stay)."),
+    # R3 lot 2 (06/12/2026): his roof profiles (roofuser.py)
+    "yours_roof": (
+        "Your roof profiles",
+        "A roof profile of your own — a profile roof's section:<br><br>"
+        "<b>1.</b> Make a profile roof as you want it: its grips, the "
+        "right-click on a slope, its window's <b>Shape</b> tab (arcs, "
+        "rounded and cut corners), its bays, coverings and ends.<br><br>"
+        "<b>2.</b> Select it and click <b>Add</b> (or, in its window's "
+        "<b>Shape</b> tab, <b>Save as roof profile…</b>): a name — "
+        "OK.<br><br>"
+        "It is kept in your library, for every project. Picked, the next "
+        "roofs are of it and the selected ones become it — a copy: "
+        "changing a roof never changes the profile, nor the profile the "
+        "roofs.<br><br>"
+        "Double-click its card: its name. Its trash: off your library (the "
+        "roofs made with it stay)."),
     "yours_wall": (
         "Your wall types",
         "A wall type of your own — its layers (a finish, the block, the "

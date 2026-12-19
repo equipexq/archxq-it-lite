@@ -187,6 +187,10 @@ BUILDING_ELEMENTS = [
     ("block", "Block", "block", "A block — a platform, a bench, a mass: draw "
                                 "it (a rectangle, or point by point), its "
                                 "height and base on the library's bars"),
+    # INTERIOR (his call, 16/12/2026): what belongs to the walls, ceilings
+    # and windows inside — curtains first; never furniture
+    ("interior", "Interior", "interior",
+     "Interior — curtains and blinds on the windows and doors"),
     # all that is OUTSIDE the building, under one name (his ask,
     # 2026-10-25): a street first — paths, parking, gardens later
     ("surroundings", "Surroundings", "surroundings",

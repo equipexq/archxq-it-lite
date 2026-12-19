@@ -32,6 +32,9 @@ levels») — a table to filter or pivot:
     Streets        asphalt and sidewalks: area; curbs: length
     Paving         by card (concrete, gravel, a deck…): the area seen
     Stairs, Ramps  count
+    Curtains, Blinds   by model and size (as built: its track, its drop):
+                   count, its track's length, the area it covers closed;
+                   a curtain's fabric apart (its cloths at their fullness)
     Rooms          area
     Excavations    volume of earth (fills: brought in)
 
@@ -59,7 +62,21 @@ CATEGORIES = (N_("Walls"), N_("Wall layers"), N_("Wall framing"),
               N_("Floor framing"), N_("Floors"),
               N_("Floor finishes"), N_("Columns"), N_("Beams"),
               N_("Footings"), N_("Roofs"), N_("Roof layers"),
-              N_("Roof framing"), N_("Low walls"),
+              N_("Roof framing"),
+              # a glass roof's glass, panels and bars (roofglass.py — R2)
+              N_("Roof glazing"),
+              # its openings and roof windows (roofcut.py — R1)
+              N_("Roof openings"),
+              # its gutters and downpipes (roofdrain.py — R6)
+              N_("Roof drainage"),
+              # its chimneys (roofchim.py — R5 lot 2)
+              N_("Chimneys"),
+              # its dormers (roofdormer.py — R5 lot 3)
+              N_("Dormers"),
+              # its solar panels (roofsolar.py — R7 lot 1)
+              N_("Solar panels"),
+              # canopies, awnings, pergolas (canopy.py — R4)
+              N_("Canopies"), N_("Low walls"),
               N_("Grids"), N_("Stairs"), N_("Ramps"), N_("Streets"),
               # pavings on the plot, by card (paving.py — 26/11/2026)
               N_("Paving"),
@@ -67,6 +84,8 @@ CATEGORIES = (N_("Walls"), N_("Wall layers"), N_("Wall framing"),
               N_("Adopted pieces"),
               # «Pattern panels» (patternface.py — P3 D6, 30/11/2026)
               N_("Pattern panels"),
+              # Interior ▸ curtains and blinds (interior.py — C5, 18/12/2026)
+              N_("Curtains"), N_("Blinds"),
               N_("Rooms"), N_("Excavations"))
 _WORDS = (N_("Curtain wall"), N_("Wall"), N_("Slab"), N_("Ceiling"),
           N_("Block"), N_("Column"), N_("Round column"), N_("Beam"),
@@ -78,7 +97,9 @@ _WORDS = (N_("Curtain wall"), N_("Wall"), N_("Slab"), N_("Ceiling"),
           N_("Count"), N_("Length"), N_("Area"), N_("Volume"),
           N_("Plain"),
           # a raised floor's (#32, 01/12/2026)
-          N_("Foundation wall"))
+          N_("Foundation wall"),
+          # a curtain's cloth to order (C5)
+          N_("Fabric"))
 FT = 0.3048
 
 
@@ -142,6 +163,8 @@ class _Sum:
 
     def __init__(self) -> None:
         self.rows: dict = {}
+        #: a solar panel row's watts each (R7): its kWp on its name
+        self.watts: dict = {}
 
     def add(self, cat, item, level, n=0, length=0.0, area=0.0, vol=0.0):
         k = (cat, item, level)
@@ -455,12 +478,118 @@ def take_off(doc: dict, elevations=model.elevations, volumes=None) -> list:
                 s.add("Footings", f"{tr('Pad footing')} {_cm(e['w'])} × "
                       f"{_cm(e['w'])} × {_cm(e['d'])}", lid, 1, 0.0, 0.0,
                       float(e["w"]) ** 2 * float(e["d"]))
+        elif typ == "roof" and e.get("kind") == "canopy":
+            # a CANOPY / a pergola (R4 lot 3 — canopy.count): its covering
+            # and what holds it, as built
+            from . import canopy as CN
+            cc = CN.count(e, doc, S.roof_base(e, li), li)
+            item = type_label("roof", e)
+            cl = CN.frame(e)[3]
+            s.add("Canopies", item, lid, 1, cl, cc.get("area", 0.0),
+                  cc.get("vol", 0.0))
+            for key, name, many in (
+                    ("glass", "Glass", ""), ("sheets", "Metal sheets", ""),
+                    ("frame_m", "Steel frame", ""),
+                    ("braces", "Knee braces", "brace_m"),
+                    ("rods", "Tie rods", "rod_m"),
+                    ("posts", "Posts", "post_m"),
+                    ("slats", "Slats", "slat_m"), ("beam_m", "Beams", "")):
+                v = cc.get(key, 0)
+                if not v:
+                    continue
+                full = f"{item} · {tr(name)}"
+                if many:                 # how many, and their metres
+                    s.add("Canopies", full, lid, int(v), cc.get(many, 0.0),
+                          0.0, 0.0)
+                elif key.endswith("_m"):
+                    s.add("Canopies", full, lid, 0, v, 0.0, 0.0)
+                else:                    # m²
+                    s.add("Canopies", full, lid, 0, 0.0, v, 0.0)
         elif typ == "roof":
             faces = built_roofs.get(e["id"])
-            a = roof_area(faces) if faces else 0.0
+            gc = S.roof_glass_count(doc, elevations, e)
+            a = gc["area"] if gc else roof_area(faces) if faces else 0.0
             if a <= 0:               # (no tile faces — a flat one: its plan)
                 a = _area(e["corners"])
             s.add("Roofs", type_label("roof", e), lid, 1, 0.0, a, 0.0)
+            if gc:
+                # a GLASS roof (R2, 05/12/2026): its glass, panels, bars
+                item = type_label("roof", e)
+                if gc["glass"] > 0:
+                    s.add("Roof glazing", f"{item} · {tr('Glass')}", lid, 0,
+                          0.0, gc["glass"], 0.0)
+                if gc["panel"] > 0:
+                    s.add("Roof glazing", f"{item} · {tr('Opaque panels')}",
+                          lid, 0, 0.0, gc["panel"], 0.0)
+                if gc["bars_m"] > 0:
+                    s.add("Roof glazing", f"{item} · {tr('Glazing bars')}",
+                          lid, 0, gc["bars_m"], 0.0, 0.0)
+            # its OPENINGS and ROOF WINDOWS (R1, 05/12/2026)
+            if e.get("holes") or e.get("rwin"):
+                from . import roofcut as RC
+                cc = RC.count(e)
+                item = type_label("roof", e)
+                if cc["holes"]:
+                    s.add("Roof openings", f"{item} · {tr('Openings')}", lid,
+                          cc["holes"], 0.0, cc["hole_m2"], 0.0)
+                for size, n in sorted(cc["windows"].items()):
+                    s.add("Roof openings",
+                          f"{item} · {tr('Roof window')} {size} cm", lid, n,
+                          0.0, 0.0, 0.0)
+            # its CHIMNEYS (R5 lot 2, 07/12/2026 — roofchim.py): each
+            # one's height as built; masonry's volume (its flue apart)
+            if e.get("chim"):
+                from . import roofchim as CH
+                for c, hh in CH.heights(doc, e, li):
+                    if c.get("k") == "metal":
+                        s.add("Chimneys", f"{tr('Metal flue')} "
+                              f"{CH.label(c)} cm", lid, 1, hh, 0.0, 0.0)
+                    else:
+                        sec = CH.outline(c).area - CH._flue(c).area
+                        s.add("Chimneys", f"{tr('Masonry chimney')} "
+                              f"{CH.label(c)} cm", lid, 1, hh, 0.0,
+                              sec * hh)
+            # its DORMERS (R5 lot 3, 07/12/2026 — roofdormer.py): each one
+            # by its kind and width, its walls' m²; its window
+            if e.get("dorm"):
+                from . import roofdormer as DM
+                names = {"gable": tr("Gable dormer"),
+                         "shed": tr("Shed dormer"),
+                         "flat": tr("Flat dormer")}
+                for d, area, win in DM.counted(doc, e, li):
+                    s.add("Dormers", f"{names.get(d['k'], d['k'])} "
+                          f"{DM.label(d)} cm", lid, 1, 0.0, area, 0.0)
+                    if win is not None:
+                        s.add("Dormers", f"{tr('Dormer window')} "
+                              f"{round(win[0] * 100)} × "
+                              f"{round(win[1] * 100)} cm", lid, 1, 0.0,
+                              0.0, 0.0)
+            # its SOLAR PANELS (R7 lot 1, 08/12/2026 — roofsolar.py): by
+            # their size and watts — how many, their m²; their kWp on the
+            # row's name (below, once the levels are summed)
+            if e.get("sol"):
+                from . import roofsolar as SO
+                for it, n, area in SO.counted(doc, e, li):
+                    item = (f"{tr('Solar panel')} {SO.label(it)} cm, "
+                            f"{it['W']} W")
+                    s.watts[item] = it["W"]
+                    s.add("Solar panels", item, lid, n, 0.0, area, 0.0)
+            # its GUTTERS and DOWNPIPES (R6, 05/12/2026)
+            if e.get("gtr") or e.get("dpa"):
+                from . import roofdrain as RD
+                dc = RD.count_in(doc, elevations, e)
+                item = type_label("roof", e)
+                if dc["gutter_m"] > 0:
+                    g = tr("Half-round") if RD.gutter_of(e) == "half"                         else tr("Box")
+                    w = f"{round(RD.width(e) * 100, 1):g}"
+                    s.add("Roof drainage",
+                          f"{item} · {tr('Gutter')} {g} {w} cm", lid, 0,
+                          dc["gutter_m"], 0.0, 0.0)
+                if dc["pipes"]:
+                    d = f"{round(RD.diameter(e) * 100, 1):g}"
+                    s.add("Roof drainage",
+                          f"{item} · {tr('Downpipes')} ⌀{d} cm", lid,
+                          dc["pipes"], dc["pipe_m"], 0.0, 0.0)
             # in layers: each one's area; its rafters (step 2b)
             rc = S.roof_count(doc, elevations, e)
             item = type_label("roof", e)
@@ -556,6 +685,16 @@ def take_off(doc: dict, elevations=model.elevations, volumes=None) -> list:
                 except ImportError:         # (the Lite: no patterns)
                     name = pid
             s.add("Pattern panels", name, lid, 1, 0.0, a, 0.0)
+        elif typ == "drapery":
+            from . import interior as IN
+            label = type_label("drapery", e)
+            for q in IN.measures(e, doc, info):
+                cat = "Blinds" if q["blind"] else "Curtains"
+                s.add(cat, f"{label} {_m(q['w'])} × {_m(q['h'])}", lid,
+                      q["n"], q["track"], q["n"] * q["w"] * q["h"], 0.0)
+                if q["cloth"] > 0:
+                    s.add(cat, f"{label} · {tr('Fabric')}", lid, 0, 0.0,
+                          q["cloth"], 0.0)
         elif typ in ("stair", "ramp"):
             cat = "Stairs" if typ == "stair" else "Ramps"
             s.add(cat, f"{type_label(typ, e)} {_m(e['w'])}", lid, 1)
@@ -624,6 +763,11 @@ def take_off(doc: dict, elevations=model.elevations, volumes=None) -> list:
                         "length": sum(r["length"] for r in rows),
                         "area": sum(r["area"] for r in rows),
                         "volume": sum(r["volume"] for r in rows)})
+    for r in out:
+        # SOLAR PANELS (R7): each row's peak power, from its own count
+        w = s.watts.get(r["item"]) if r["cat"] == "Solar panels" else None
+        if w:
+            r["item"] = f"{r['item']} — {r['n'] * w / 1000:.2f} kWp"
     return out
 
 
@@ -690,8 +834,8 @@ def roof_area(faces) -> float:
     for f in faces or []:
         loop = f["loop"] if isinstance(f, dict) else f
         holes = (f.get("holes") or []) if isinstance(f, dict) else []
-        if isinstance(f, dict) and f.get("color") not in (None,
-                                                          S.ROOF_COLOR):
+        if isinstance(f, dict) and f.get("color") not in (
+                None, S.ROOF_COLOR, S.METAL_COLOR):   # (sheets: R3 lot 4)
             continue
         nx, ny, nz = newell(loop)
         a = math.sqrt(nx * nx + ny * ny + nz * nz)

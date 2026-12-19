@@ -867,6 +867,20 @@ _R_USE = [
     "<b>Height</b> <b>On the walls</b>: its eaves at the top of the level's"
     " walls. <b>Its own</b>: <b>Eaves at</b> a height over the level's "
     "floor — a lean-to on columns, a porch lower than the house.",
+    "<b>On the beams</b>: a porch or a veranda on columns and beams, no "
+    "walls — draw the beams first, closed round it (or closing on the "
+    "house's walls); <b>Over the walls</b> covers them too, its eaves on "
+    "the beams' top. Against the house it stops at the wall, no eave "
+    "there. <b>Ends</b> (gable, shed, butterfly): <b>Open</b>, "
+    "<b>Boarded</b> or <b>Glass</b>; its downpipes go down the columns.",
+    "<b>Tower</b>: a round room's roof — <b>Over the walls</b> puts one on "
+    "every round wall standing out of the house, and cuts the house's roof "
+    "round it. <b>Form</b>: <b>Cone</b>, <b>Bell</b> (flaring at the "
+    "eaves) or <b>Dome</b>; <b>Sides</b>: <b>Smooth</b> or 6 to 16 facets; "
+    "a <b>Finial</b> on its tip. Its grips: the eaves all round, and its "
+    "tip up or down. Its <b>Layers</b> and the market cards as on the "
+    "other pitched roofs: its rafters radial, one on each hip, meeting at "
+    "a hub on its tip.",
     "<b>Slope</b>, <b>Overhang</b> and <b>Thickness</b>: in the options bar"
     " or the Library's bars — the selected roofs follow.",
     "Roofs already drawn: select them — a card changes all of them. A "
@@ -880,6 +894,8 @@ _R_USE = [
 
 _R_LIMITS = [
     "A pitched roof's <b>Slope</b>: 5° to 75°.",
+    "A <b>Tower</b> takes no openings, roof windows, chimneys, dormers or "
+    "solar panels; trusses on it are built as rafters.",
 ]
 
 _R_FIX = [
@@ -889,6 +905,14 @@ _R_FIX = [
     ("The roof stands a floor too low",
      "It rests on the walls of the level it was drawn on: delete it and "
      "draw it on the top floor."),
+    ("One click made no roof over the porch",
+     "Its beams must close a ring round it — or close on the house's "
+     "walls: a beam short of the next one by more than 2 cm leaves it "
+     "open. Join them, or draw the roof's outline."),
+    ("A round room got no tower",
+     "One wholly inside the house stays under the house's roof. Select its "
+     "roof and pick <b>Tower</b> as its type, or draw it with a Tower "
+     "card."),
 ]
 
 _R_RECT = (
@@ -913,6 +937,30 @@ _R_MARKET_LIM = (
 
 
 COMMON["roof"] = {"use": _R_USE, "limits": _R_LIMITS, "fix": _R_FIX}
+
+#: a CANOPY's (PLANO_TELHADOS_2 R4 — canopy.py): none of a roof's
+_CANOPY = {
+    "use": [
+        "Click on the outside face of a wall where it starts, then where it "
+        "ends: it comes out of that face at the <b>Projection</b> on the bar."
+        " On the ground, away from the walls: two corners of a pergola "
+        "standing on four posts.",
+        "<b>Height</b> <b>Auto</b>: its underside 20 cm over the highest door "
+        "or window under it — none, 2.40 m. <b>Typed</b>: the height you give "
+        "it over the floor.",
+        "<b>Slope</b>, 0° to 15°, falls outwards. <b>Held by</b>: the wall "
+        "alone, knee braces, tie rods or posts — braces and rods keep off the "
+        "doors' and windows' glass by themselves.",
+        "Selected, the bar and the Library's cards change it: another card, "
+        "another covering with its usual slope and support. A roof's card "
+        "never turns it into a roof."],
+    "limits": [
+        "0° to 15°; metal sheets at least 3°. At least 30 cm by 30 cm, a "
+        "rectangle off one straight wall."],
+    "fix": [
+        ("«Click on a wall's face — or on the ground for a pergola»",
+         "The click met no wall of this level: click on the wall's outside "
+         "face itself, below its top.")]}
 CARDS["roof"] = {
     "gable": _t(
         None,
@@ -957,6 +1005,63 @@ CARDS["roof"] = {
         ["<b>Break height</b> (0.30 to 4.00 m): how high the steep part "
          "rises over the walls. <b>Slope</b> is the gentle upper roof's."],
         [_R_RECT]),
+    # a PROFILE roof (R3, 06/12/2026 — roofprofile.py)
+    "profile": _t(
+        None,
+        ["Its section is drawn by its grips: a round one at each junction, "
+         "on the roof's end — drag it across and up / down; the arrows, one "
+         "way only. The edge ones widen the roof.",
+         "Right-click on a slope: <b>Split this slope here</b>, <b>Merge "
+         "with the next slope</b>, that slope Solid, Glass or Opaque panels; "
+         "<b>Mirror the profile</b> turns it round.",
+         "<b>Bays</b>: the section side by side, each as wide. <b>End "
+         "walls</b>: wall, glass or open.",
+         "Picked with a roof selected: that roof becomes a profile roof "
+         "with the section it had."],
+        [_R_RECT, "The section runs across the roof's short side — Mirror "
+         "turns it round."]),
+    # (a roof's window, its Shape tab: R3 lot 2)
+    **{k: _t(None, [txt, "Then as any profile roof: its grips, the "
+                         "right-click on a slope, <b>Bays</b>."], [_R_RECT])
+       for k, txt in (
+           ("p_bays", "Two gable bays, one slope solid and the other glass "
+                      "— the school's roof."),
+           ("p_saw", "Four teeth, their glass upright — turn it to the "
+                     "north with <b>Mirror the profile</b>."),
+           ("p_monitor", "A raised middle with glass sides: light down the "
+                         "middle of the hall."),
+           ("p_bfly", "Three butterflies: a valley in each, its downpipes "
+                      "at their ends."),
+           ("p_vault", "A half circle from wall to wall. Its <b>Shape</b> "
+                       "tab: drag the slope's middle for a flatter or a "
+                       "higher arch."),
+           ("p_segment", "A flat arch, its rise an eighth of its span. Its "
+                         "<b>Shape</b> tab: drag the slope's middle."),
+           ("p_csaw", "Four teeth, each slope an arc, its glass upright."))},
+    # a TOWER's (T, 09/12/2026 — rooftower.py)
+    **{k: _t(None, [txt, "On a round wall: <b>Over the walls</b> puts one "
+                         "there by itself, the house's roof cut round it. "
+                         "Its grips: the eaves all round, its tip up or "
+                         "down."])
+       for k, txt in (
+           ("t_cone", "A cone, straight to its tip, 55°."),
+           ("t_bell", "A bell: its sides curved in, flaring out at the "
+                      "eaves, 55°."),
+           ("t_dome", "A dome, round over the top."),
+           ("t_oct", "Eight facets round the round wall, its hips drawn, "
+                     "its sides curved as a bell's, 60° — a tall basket."))},
+    # the CANOPIES (R4, Pro)
+    **{k: _t(None, [txt]) for k, txt in (
+        ("c_slab", "A concrete slab, 12 cm thick, held by the wall alone — "
+                   "the porch over a front door."),
+        ("c_glass", "Glass on a dark steel frame, a bar every metre, hung "
+                    "from the wall on tie rods; the frame's and the glass's "
+                    "colours stay their own."),
+        ("c_metal", "Corrugated metal sheets on a steel frame of rafters and "
+                    "purlins, on knee braces at 45°."),
+        ("c_pergola", "Timber slats every 25 cm on two beams and posts; on a "
+                      "wall, a beam fixed to it — in the garden, four "
+                      "posts."))},
     "lt": _t(
         None,
         ["One click on the card builds it: nothing to draw."],
@@ -1047,6 +1152,9 @@ def page(element: str, t=None, mine: dict | None = None) -> str:
     from .i18n import tr, tr_long
     own = CARDS.get(element, {}).get(t.key) if t is not None else None
     common = COMMON.get(element)
+    if element == "roof" and t is not None \
+            and (t.set or {}).get("kind") == "canopy":
+        common = _CANOPY                 # (R4: none of a roof's lines)
     if t is not None:
         label, look = tr(t.label), (own or {}).get("look") or t.tip
     else:

@@ -257,6 +257,8 @@ PRO_ELEMENTS = frozenset({
     "along", "profile", "copy",
     # Tools ▸ Patterns (his call, 28/11/2026: Pro)
     "patterns", "pattern",
+    # Interior ▸ Curtains & blinds (16/12/2026: Pro)
+    "interior", "drapery",
     # (Tools ▸ Objects — the ABO furniture — is FREE in the Lite too, whole:
     # his call, 02/12/2026, released with its video)
 })

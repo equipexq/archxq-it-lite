@@ -44,10 +44,18 @@ def _same_outline(a, b) -> bool:
                for p in a)
 
 
-def _outlines(e: dict, walls: list) -> list:
-    """The outlines this element would have if made over ``walls``."""
+def _outlines(e: dict, walls: list, memo: dict | None = None) -> list:
+    """The outlines this element would have if made over ``walls``.
+    ``memo``: the blocks of these very walls, read once for every slab and
+    roof of their level (each read them again: 1.6 s of a wall's thickness
+    on his corporate building; tempo real item 3, 11/12/2026)."""
     from . import structure as S
-    loops = S.inside_walls_all(walls)
+    if memo is None:
+        loops = S.inside_walls_all(walls)
+    else:
+        if id(walls) not in memo:
+            memo[id(walls)] = (walls, S.inside_walls_all(walls))
+        loops = memo[id(walls)][1]
     if e.get("type") == "roof":
         out = []
         for lp in loops:
@@ -124,6 +132,9 @@ def sync(before: dict, doc: dict) -> tuple[dict, int]:
     old_by_id = {e.get("id"): e for e in before.get("structure") or []}
     changed: dict[str, bool] = {}
     moved = {}
+    walls_was: dict = {}
+    walls_now: dict = {}
+    memo: dict = {}
     for e in targets:
         lid = e["level"]
         if lid not in changed:
@@ -135,10 +146,13 @@ def sync(before: dict, doc: dict) -> tuple[dict, int]:
         # now edited by hand)
         if old is None or not _same_outline(old["corners"], e["corners"]):
             continue
-        olds = _outlines(e, _walls_of(before, lid))
+        if lid not in walls_was:
+            walls_was[lid] = _walls_of(before, lid)
+            walls_now[lid] = _walls_of(doc, lid)
+        olds = _outlines(e, walls_was[lid], memo)
         if not any(_same_outline(e["corners"], c) for c in olds):
             continue
-        now = _best(e, _outlines(e, _walls_of(doc, lid)))
+        now = _best(e, _outlines(e, walls_now[lid], memo))
         if now is not None and not _same_outline(now, e["corners"]) \
                 and not _taken(e, now, olds, st):
             moved[e["id"]] = now

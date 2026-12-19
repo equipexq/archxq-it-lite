@@ -1033,7 +1033,7 @@ def dig_volumes(doc: dict, z0: float = 0.0) -> dict:
     return terrain.build(doc, z0, earcut, arrangement)["volumes"]
 
 
-def _soften_flat_seams(mesh, smooth=(), curved=()) -> None:
+def _soften_flat_seams(mesh, smooth=(), curved=(), fine=()) -> None:
     """An edge between two faces of ONE plane is no fold — a seam the
     regions left (a pit's floor around a ramp's footprint, a wall cut in
     panels where a ramp meets it): drawn smooth, so it doesn't show. So
@@ -1042,8 +1042,11 @@ def _soften_flat_seams(mesh, smooth=(), curved=()) -> None:
     facets of a round tube (``smooth``: their face ids — a handrail's
     eight sides drew eight lines, his screen 2026-10-10). ``curved``: face
     ids of a sweep in any direction: under 25° it reads as one curve there
-    too, sloped or not (a corner, a chamfer stay drawn)."""
+    too, sloped or not (a corner, a chamfer stay drawn). ``fine``: under
+    8° only — a faceted tower roof's curved facets (rooftower: its steps
+    up a facet one surface, its hips drawn)."""
     curve = math.cos(math.radians(25))
+    nearly = math.cos(math.radians(8))
     tube = math.cos(math.radians(50))
     # each face's normal ONCE (29/11/2026: asked twice per edge, a wall's
     # fine pattern — 160 000 faces, 490 000 edges — spent 11 s here)
@@ -1066,6 +1069,9 @@ def _soften_flat_seams(mesh, smooth=(), curved=()) -> None:
         dot = ax * bx + ay * by + az * bz
         if smooth and id(f0) in smooth and id(f1) in smooth \
                 and dot >= tube:
+            e.soft = True
+            continue
+        if fine and id(f0) in fine and id(f1) in fine and dot >= nearly:
             e.soft = True
             continue
         if curved and id(f0) in curved and id(f1) in curved \
@@ -1184,6 +1190,8 @@ def commit_terrain(viewport, key: str, doc: dict, z0: float,
         show_folds(viewport, plot_g, p["corners"], p["breaks"], False)
     old = terrain_groups(viewport)
     keep_locks(old, new)
+    from . import livecut
+    plats = livecut.carry_platforms(old, new)   # the host's platforms go along
 
     class _SwapTerrain(Command):
         def do(self, scene) -> None:
@@ -1194,8 +1202,10 @@ def commit_terrain(viewport, key: str, doc: dict, z0: float,
                     scene.groups.remove(g)
             scene.groups.extend(new)
             _unselect(scene, old)
+            self._plats = livecut.hand_over_platforms(scene, plats)
 
         def undo(self, scene) -> None:
+            livecut.give_back_platforms(scene, getattr(self, "_plats", ()))
             for g in new:
                 if g in scene.groups:
                     scene.groups.remove(g)
@@ -1308,7 +1318,7 @@ WALL_COLOR = (0.88, 0.86, 0.82)     # a plain wall: warm light grey
 #: what the building is made of — every one rebuilt together
 BUILT_KINDS = ("wall", "column", "beam", "slab", "footing", "opening",
                "roof", "ramp", "stair", "guard", "glazing", "street",
-               "profile", "copy", "shaped", "pattern", "panel")
+               "profile", "copy", "shaped", "pattern", "panel", "drapery")
 #: a wall's PATTERN (patternwall.py — a group of its own, the WALL's id,
 #: 28/11/2026): painted as its wall, never counted as its wall standing
 #: (``built_ids``)
@@ -1336,6 +1346,8 @@ KIND_COLOR = {
     #                                    each object has its own colours)
     "shaped": (0.70, 0.70, 0.68),      # a piece adopted as it is
     #                                    (shaped.py: each face its own look)
+    "drapery": (0.80, 0.74, 0.65),     # a curtain (interior.py: each
+    #                                    cloth has its own colour)
     "panel": (0.74, 0.72, 0.68),       # a «Pattern panel» (patternface.py:
     #                                    its border; its pattern's own)
 }
@@ -1634,23 +1646,50 @@ def join_since(history, n0: int) -> None:
     st.append(both)
 
 
-def touch_scene(viewport, light: bool = False) -> None:
+def touch_scene(viewport, light: bool = False, preview: bool = True) -> None:
     """The scene's drawing changed outside the undo history (a live
     preview): the host redraws it. ``light``: only redrawn — the version
     goes up, so the host sends the changed group again (its meshes'
     fingerprints), but its «scene changed» signal is not sent: its
     listeners took ~0.45 s on his corporate building at every live step,
     the build itself 0.05 s (18/11/2026). A preview is nothing stored —
-    the commit after it signals as ever."""
+    the commit after it signals as ever.
+    A light PREVIEW is counted on the scene (``data_version``): the
+    document did not change, a reading of it kept for the drag still
+    holds. ``preview`` False: groups put back or taken away — a reading
+    is made again (``ui._live`` reads which groups are there)."""
     sc = viewport.scene
     try:
         sc.version += 1
+        if light and preview:
+            sc._axq_previews = getattr(sc, "_axq_previews", 0) + 1
     except (AttributeError, TypeError):
         pass
     if not light and hasattr(viewport, "notify_scene_changed"):
         viewport.notify_scene_changed()
     else:
         viewport.update()
+
+
+def data_version(scene):
+    """The scene's version less ArchXQ's own light previews
+    (``touch_scene(light=True)``): it moves when something else changed
+    — a commit, an undo, the host's tools — and stays while a bar or a
+    grip is dragged (the document read again at every step of a drag:
+    ~50 ms on his corporate building, ~400 ms when its foundations were
+    worked out again — 09/12/2026). None: the scene has no version.
+    Nor does a change of what is only SHOWN — the host's ``bump_view``
+    (a click that selects, a Move's preview, an eye in the outliner) moves
+    ``version`` and ``view_version`` together: every click threw the
+    reading away, ~35–60 ms on his corporate building (tempo real
+    18/12/2026). Hidden / shown by ArchXQ still counts: it touches the
+    scene as well."""
+    v = getattr(scene, "version", None)
+    if not isinstance(v, int):
+        return None
+    view = getattr(scene, "view_version", 0)
+    return v - int(getattr(scene, "_axq_previews", 0) or 0) - (
+        view if isinstance(view, int) else 0)
 
 
 def select_ids(viewport, ids: set, kinds=None) -> None:
@@ -1676,16 +1715,18 @@ def _unselect(scene, groups) -> None:
 
 
 def commit_build(viewport, key: str, doc: dict, elevations,
-                 level_layer_of, only=None) -> dict:
+                 level_layer_of, only=None, context=None) -> dict:
     """Rebuild EVERY wall and structural element of the building from
     ``doc`` and store ``doc`` — ONE undo step. (A slab moves the walls
     under it; a wall's ends depend on its neighbours: the whole building
     is made again together.) One group per element, on its level's layer,
     tagged with its kind. ``only``: just these elements' (fastcommit.py —
-    nothing else is built from them), the rest left as it is."""
+    nothing else is built from them), the rest left as it is; ``context``:
+    built besides them for their joints alone, never swapped."""
     from core.history import CompoundCommand, SetPluginDataCommand
     viewport.history.execute(CompoundCommand(
-        [building_swap(viewport, doc, elevations, level_layer_of, only),
+        [building_swap(viewport, doc, elevations, level_layer_of, only,
+                       context),
          SetPluginDataCommand(key, doc)]))
     viewport.update()
     return doc
@@ -1727,6 +1768,9 @@ def commit_some(viewport, key: str, doc: dict, elevations, level_layer_of,
            if kind_of(g) in BUILT_KINDS and _rec(g).get("id") in ids]
     keep_locks(old, new)
 
+    from . import livecut
+    cuts = livecut.carry(old, new)       # the host's live booleans go along
+
     class _SwapSome(Command):
         def do(self, scene) -> None:
             self._at = {id(g): scene.groups.index(g) for g in old
@@ -1736,8 +1780,10 @@ def commit_some(viewport, key: str, doc: dict, elevations, level_layer_of,
                     scene.groups.remove(g)
             scene.groups.extend(new)
             _unselect(scene, old)
+            self._cuts = livecut.hand_over(scene, cuts)
 
         def undo(self, scene) -> None:
+            livecut.give_back(scene, getattr(self, "_cuts", ()))
             for g in new:
                 if g in scene.groups:
                     scene.groups.remove(g)
@@ -1890,6 +1936,10 @@ def mesh_of(faces, hide=()):
     mesh = Mesh()
     smooth = set()                     # a round tube's facets (railings)
     curved = set()                     # a sweep's sides, in any direction
+    fine = set()                       # a faceted tower's facets (rooftower)
+    cloth = {}                         # a curtain's folds (drapery.py): face
+    #                                    → its piece (a blind's cells)
+    veil = set()                       # …of a cloth seen through
     # a piece adopted as it is (shaped.py): every face's look and drawn
     # edges put back EXACTLY — no seam softened of ArchXQ's own
     exact = bool(faces) and all(isinstance(f, dict) and "ef" in f
@@ -1912,6 +1962,12 @@ def mesh_of(faces, hide=()):
                 smooth.add(id(face))
             if f.get("curve") and face is not None:
                 curved.add(id(face))
+            if f.get("fine") and face is not None:
+                fine.add(id(face))
+            if f.get("cloth") and face is not None:
+                cloth[id(face)] = f["cloth"]
+                if f.get("veil"):
+                    veil.add(id(face))
             if f.get("color") is not None and face is not None:
                 # glass, leaf… — the host wants RGB in "color" and the
                 # alpha apart in "opacity" (the glTF/Blender export
@@ -1933,7 +1989,18 @@ def mesh_of(faces, hide=()):
     if exact:
         _put_edges(mesh, pending)
         return mesh
-    _soften_flat_seams(mesh, smooth, curved)
+    _soften_flat_seams(mesh, smooth, curved, fine)
+    if cloth:
+        # a fold is never a line, however tight — and a cloth seen through
+        # shows none at all (black lines over it read as bars)
+        for e in mesh.edges:
+            fs = getattr(e, "faces", None) or ()
+            if len(fs) == 2 and all(id(f) in cloth for f in fs):
+                if cloth[id(fs[0])] != cloth[id(fs[1])]:
+                    continue           # (from a cell to the next: a line)
+                e.soft = True
+            if veil and any(id(f) in veil for f in fs):
+                e.hidden = True
     if hide:
         from .seams import edge_key
         for e in mesh.edges:
@@ -1991,14 +2058,63 @@ def build_sig(e: dict, layer, look: str, k: int, hide) -> str:
         digest_size=16).hexdigest()
 
 
+def wall_boxes(viewport) -> dict:
+    """{wall id: (lo, hi)} — where each ArchXQ wall stands in the scene now
+    (its groups' faces, in the world): fastcommit.openings_near finds the
+    walls touching one from them. A wall moved in the host and not yet
+    read back is left out (unsure of it: the whole level then)."""
+    return element_boxes(viewport, ("wall",))
+
+
+def element_boxes(viewport, kinds=None) -> dict:
+    """{element id: (lo, hi)} — ``wall_boxes`` for elements of ``kinds``
+    (None: every kind but the plot's, the ground's): where each stands in
+    the scene, all its groups. One moved in the host and not yet read back
+    is left out (unsure of it)."""
+    from . import edits
+    out: dict = {}
+    groups = (wall_groups(viewport, None, kinds) if kinds is not None
+              else [g for g in viewport.scene.groups if kind_of(g)
+                    and kind_of(g) not in ("plot", "terrain", "ground")])
+    for g in groups:
+        wid = _rec(g).get("id")
+        vs = getattr(g.mesh, "vertices", None)
+        if not wid or not vs:
+            continue
+        try:
+            if edits.motion(g) is not None:
+                out[wid] = None
+                continue
+        except Exception:  # noqa: BLE001 — unsure of it
+            out[wid] = None
+            continue
+        xf = g.xform
+        ps = [v.position if xf is None else xf.map(v.position) for v in vs]
+        lo = (min(p.x() for p in ps), min(p.y() for p in ps),
+              min(p.z() for p in ps))
+        hi = (max(p.x() for p in ps), max(p.y() for p in ps),
+              max(p.z() for p in ps))
+        if wid in out:
+            if out[wid] is None:
+                continue
+            (l0, h0) = out[wid]
+            lo = tuple(min(x, y) for x, y in zip(lo, l0))
+            hi = tuple(max(x, y) for x, y in zip(hi, h0))
+        out[wid] = (lo, hi)
+    return {k: v for k, v in out.items() if v is not None}
+
+
 def building_swap(viewport, doc: dict, elevations, level_layer_of,
-                  only=None):
+                  only=None, context=None):
     """The command that puts the building rebuilt from ``doc`` in place of
     the one in the scene (not executed: ``commit_build`` runs it — and the
     terrain's commit, when the slabs follow an excavation). ``only``: a set
     of ids — just their pieces built (``structure.build``'s ``only``: the
     rest read as context, exactly as a whole build reads it) and swapped;
-    every other group stays in place, untouched (fastcommit.py)."""
+    every other group stays in place, untouched (fastcommit.py).
+    ``context`` (with ``only``): walls built too, ONLY for the joints of
+    the ones in ``only`` (seams.hidden_edges reads a wall's neighbours'
+    faces) — never swapped nor taken away (fastcommit.openings_near)."""
     from core.group import Group
     from core.history import Command
     from core.mesh import Mesh
@@ -2030,6 +2146,8 @@ def building_swap(viewport, doc: dict, elevations, level_layer_of,
             looks[pk] = materials.look_key(doc, *pk)
         return looks[pk]
     only = set(only) if only is not None else None
+    ctx = set(context or ()) - (only or set()) if only is not None \
+        else set()
 
     def mine(g) -> bool:              # (``only``: its groups alone)
         return only is None or _rec(g).get("id") in only
@@ -2049,7 +2167,8 @@ def building_swap(viewport, doc: dict, elevations, level_layer_of,
     kept = set()
     new = []
     nth: dict = {}               # the groups of one element: 0, 1…
-    built = S.build(doc, elevations, only=only)
+    built = S.build(doc, elevations,
+                    only=only if not ctx else only | ctx)
     # the walls' joints drawn clean (seams.py; Cesar's ticket, 2026-10-25)
     try:
         from .seams import hidden_edges
@@ -2061,6 +2180,8 @@ def building_swap(viewport, doc: dict, elevations, level_layer_of,
         joints = {}
     for i, e in enumerate(built):
         k = nth[e["id"]] = nth.get(e["id"], -1) + 1
+        if e["id"] in ctx:
+            continue                 # (read for the joints: left as it is)
         hide = joints.get(i, ())
         sig = build_sig(e, layers.get(e["level"]), look_of(e), k, hide)
         same = have.get(sig)
@@ -2117,6 +2238,8 @@ def building_swap(viewport, doc: dict, elevations, level_layer_of,
     except Exception:  # noqa: BLE001 — unsure: they go with their wall
         free = []
     old = [g for g in old if not any(g is f for f in free)]
+    from . import livecut
+    cuts = livecut.carry(old, new)       # the host's live booleans go along
 
     class _SwapWalls(Command):
         def do(self, scene) -> None:
@@ -2131,8 +2254,10 @@ def building_swap(viewport, doc: dict, elevations, level_layer_of,
             for g in free:
                 g.ext = {k: v for k, v in (g.ext or {}).items()
                          if k != EXT_KEY}
+            self._cuts = livecut.hand_over(scene, cuts)
 
         def undo(self, scene) -> None:
+            livecut.give_back(scene, getattr(self, "_cuts", ()))
             for g, ext in getattr(self, "_ext", ()):
                 g.ext = ext
             for g in new:

@@ -633,6 +633,16 @@ class _LevelsKey(QObject):
 PRO_NOTE = "Beams, slabs, openings, roofs, sheets and DXF are in ArchXQ IT Pro"
 
 
+def _copy_doc(doc: dict) -> dict:
+    """A deep copy of a document (``doc()``'s memo): pickle, ~7 ms on his
+    corporate building against ~21 ms for ``copy.deepcopy``."""
+    import pickle
+    try:
+        return pickle.loads(pickle.dumps(doc, pickle.HIGHEST_PROTOCOL))
+    except Exception:  # noqa: BLE001 — something pickle can't take
+        return copy.deepcopy(doc)
+
+
 def _pro_module(name: str):
     """A module only ArchXQ IT Pro ships (docs, importdxf…), or None in
     the Lite — which is built without them."""
@@ -1047,12 +1057,7 @@ class ArchXQ:
         self.props.library.dyn = self.library_dyn
         # YOUR wall types' cards (0.15.0)
         # (one with layers hidden in the 3D: «_hidden» — its card says so)
-        self.props.library.your_types = lambda key="wall": (
-            self._profile_types() if key == "profile"
-            else self._pattern_types() if key == "pattern"
-            else [dict(t, _hidden=True)
-                  if t.get("id") in (self.doc().get("hidden_layers") or {})
-                  else t for t in self.doc().get(f"{key}_types") or []])
+        self.props.library.your_types = self._your_types_of
         self._live_meshes: dict = {}     # groups reshaped while dragging
         self._live_ctx: dict = {}        # a bar's drag: its level's joins
         self._lib_box = QScrollArea()
@@ -1295,6 +1300,14 @@ class ArchXQ:
                              "opaque": False, "bead": True, "bw": 0.012,
                              "bt": 0.010, "h": 2.10, "base": 0.0,
                              "outside": "right", "fr_on": True}
+        # INTERIOR ▸ curtains and blinds (interior.py — Pro): the next one's
+        self.drapery_opts = dict(
+            {k: v[0] for k, v in model._DRAPE_CHOICES.items()
+             if k != "room"},
+            kind="wave", **{k: v[2] for k, v in model._DRAPE_SIZES.items()})
+        #: the Interior library on the right: "interior" (its tools),
+        #: "drapery" (the curtains), None: not in Interior
+        self._interior = None
         # the documentation (paper / scale: the project's, to start)
         self.doc_opts = {"paper": None, "scale": "auto", "cut": 1.20,
                          "elev": "yes", "sect": "yes", "dims": "yes",
@@ -1312,7 +1325,44 @@ class ArchXQ:
                           "zmode": "walls", "zh": 2.50,
                           # its layers and rafters (a «By market» card —
                           # PLANO_TELHADO_CAMADAS 2c): none, a solid slab
-                          "layers": None, "frame": None}
+                          "layers": None, "frame": None,
+                          # its covering: solid, or glass and the glass's
+                          # own (PLANO_TELHADOS_2 R2, 05/12/2026)
+                          "cover": "solid",
+                          # a PROFILE roof's (R3 — roofprofile.py): its
+                          # section, bays, coverings, ends, arcs
+                          "prof": None, "rep": 1, "pcov": None,
+                          "pend": None, "pbend": None, "rprof": None,
+                          # a CANOPY's (R4 — canopy.py): what it is made
+                          # of, what holds it, how far out, its slope, its
+                          # height (Auto: 20 cm over the door under it)
+                          "ccov": "slab", "csup": "cantilever",
+                          "cproj": 1.20, "cslope": 2.0,
+                          "czmode": "auto", "czh": 2.40,
+                          # a TOWER's (T — rooftower.py): cone, bell or
+                          # dome, smooth or of N sides, its finial
+                          "tform": "cone", "tsides": 0, "tip": "ball"}
+        from .roofglass import DEFAULTS as _GLASS_OPTS
+        for _k, _v in _GLASS_OPTS.items():
+            self.roof_opts.setdefault(_k, _v)
+        # the bar's other modes (R1, 05/12/2026 — roofcut.py): an OPENING
+        # drawn through a roof, a ROOF WINDOW clicked on a slope
+        from .roofcut import DEFAULTS as _CUT_OPTS
+        self.roof_opts.update(_CUT_OPTS)
+        self.roof_opts.update(hole_by="rect", roof_by="walls",
+                              wsize="0.78x1.18",
+                              # a CHIMNEY clicked on a slope (R5 lot 2 —
+                              # roofchim.py): its kind, size and cap
+                              chk="masonry", chms="0.6x0.6", chfs="0.2",
+                              chcap="slab",
+                              # a DORMER clicked on a slope (R5 lot 3 —
+                              # roofdormer.py): its roof and width (its
+                              # window: the library's)
+                              dmk="gable", dmw="1.6",
+                              # SOLAR PANELS clicked on a slope (R7 lot 1 —
+                              # roofsolar.py): their size, way, mounting
+                              sosz="228x113", soor="portrait", somt="top",
+                              sofc="south")
         # the openings' sizes, per kind (the usual ones to start) — and
         # their trim / stone sill (trim.py: none until picked)
         from .trim import DEFAULTS as TRIM_OPTS
@@ -1772,6 +1822,24 @@ class ArchXQ:
         if paint is not None:
             return dict(paint)
         compat.adopt_data(self.app, self._loader_key)
+        # read ONCE per change of the document (tempo real, 10/12/2026):
+        # after a commit the panels and the library read it 7–9 times,
+        # ~53 ms each on his corporate building (the host's copy + load).
+        # The stored data is only ever REPLACED (a command, an undo, a view
+        # flag — never changed in place) and every command moves the
+        # scene's version: the same object at the same version is the same
+        # document. A deep copy is given (callers change what they get).
+        sc = getattr(self.app, "scene", None)
+        stored = (getattr(sc, "plugin_data", None) or {}).get(compat.KEY) \
+            if sc is not None else None
+        ver = compat.data_version(sc) if sc is not None else None
+        memo = getattr(self, "_doc_memo", None)
+        if memo is not None and ver is not None and memo[0] is sc \
+                and memo[1] is stored and memo[2] == ver:
+            doc = _copy_doc(memo[3])
+            if doc.get("unread"):
+                self._say_unread(len(doc["unread"]))
+            return doc
         doc = model.load(self.app.document_data(None))
         # an excavation / fill whose group was deleted (the Delete key) is
         # gone: it must not come back at the next terrain rebuild (his
@@ -1792,6 +1860,8 @@ class ArchXQ:
                                   if not p.get("uid") or p["uid"] in have]
             except Exception:  # noqa: BLE001 — keep them all
                 pass
+        if ver is not None:
+            self._doc_memo = (sc, stored, ver, _copy_doc(doc))
         if doc.get("unread"):
             self._say_unread(len(doc["unread"]))
         return doc
@@ -1863,10 +1933,14 @@ class ArchXQ:
         Select) — its library held the right strip while the top bar said
         another (his screen, 2026-11-03: Tools › Along a path, then
         Openings: the Profiles library stayed)."""
+        self._interior = None
         if compat.ours(getattr(self.viewport, "active_tool", None)):
             compat.back_to_select(self.viewport)
 
     def go(self, key: str) -> None:
+        if self._interior and key == self.current:
+            self._drop_tool()                # out of Interior, same phase
+            self.refresh()
         # a Tool on (Tools ▾ keeps the phase): a click on any phase — its
         # own too — leaves it for that phase's first element
         if self.element in TOOLS.elements and not self._blocked(key):
@@ -1937,7 +2011,7 @@ class ArchXQ:
             self.current = phase
             self._row_for_phase(phase)    # Terrain ↔ its level (07/11)
         was = self.element
-        if element != self.element:
+        if element != self.element or self._interior:
             self._drop_tool()             # another element: its tool goes
         self.element = element
         self.method = None
@@ -1980,6 +2054,7 @@ class ArchXQ:
             self.on_method(methods[0].label)
 
     def on_method(self, name: str) -> None:
+        self._interior = None
         # an excavation is its LEVEL's (his rule, 07/11/2026 — the level is
         # sovereign, PLANO_ESCAVACAO_NIVEL.md): its tool works on a basement
         # or the ground floor, never on the Terrain row
@@ -3697,11 +3772,192 @@ class ArchXQ:
                                 "carry the load"})
         return opts
 
+    def _canopy_options(self) -> list[dict]:
+        """A CANOPY's bar (R4): made of, how far out, its slope, height."""
+        o = self.roof_opts
+        opts = [{"key": "ccov", "label": "Made of", "kind": "segments",
+                 "value": o.get("ccov", "slab"),
+                 "choices": [("slab", "Slab"), ("glass", "Glass"),
+                             ("metal", "Metal sheet"), ("slats", "Slats")],
+                 "tip": "A concrete slab, glass or metal sheets on a steel "
+                        "frame, or a pergola's slats on timber beams"},
+                {"key": "cproj", "label": "Projection", "kind": "len",
+                 "value": float(o.get("cproj", 1.20)), "min": 0.30,
+                 "max": 6.0, "step": 0.05,
+                 "tip": "How far out of the wall it reaches"},
+                {"key": "cslope", "label": "Slope", "kind": "len",
+                 "value": float(o.get("cslope", 2.0)), "min": 0.0,
+                 "max": 15.0, "step": 0.5, "suffix": "°",
+                 "tip": "Falling outwards, 0° to 15°"},
+                {"key": "czmode", "label": "Height", "kind": "segments",
+                 "value": o.get("czmode", "auto"),
+                 "choices": [("auto", "Auto"), ("own", "Typed")],
+                 "tip": "Auto: 20 cm over the door or window under it "
+                        "(none: 2.40 m). Typed: its underside at the wall "
+                        "that high over the floor"}]
+        if o.get("czmode") == "own":
+            opts.append({"key": "czh", "label": "Underside at",
+                         "kind": "len", "value": float(o.get("czh", 2.40)),
+                         "min": 0.5, "max": 50.0, "step": 0.05})
+        return opts
+
     def _roof_options(self) -> list[dict]:
         o = self.roof_opts
         kind = o["kind"]
         flat, hidden = kind == "flat", kind == "hidden"
-        opts = [{"key": "shape", "label": "", "kind": "icons",
+        # FIRST on the bar (Pro — R1, 05/12/2026): what the drawing makes —
+        # a roof, an OPENING through one, a ROOF WINDOW on a slope (as the
+        # slab's «Slab | Opening»: the same bar, the verb changes)
+        cut = o.get("shape") in self.ROOF_ACTS and not edition.lite()
+        mode = {"key": "mode", "label": "", "kind": "toggle",
+                "value": o["shape"] if cut else "roof",
+                "choices": [("roof", "Roof"), ("hole", "Opening"),
+                            ("rwin", "Roof window"), ("drain", "Gutters"),
+                            ("chim", "Chimney"), ("dorm", "Dormer"),
+                            ("sol", "Solar")],
+                "tip": "Roof: draw a roof. Opening: cut an opening through "
+                       "a roof of this level, any shape — a light well, a "
+                       "skylight. Roof window: click on a slope — it lies "
+                       "in it, at the market's sizes. Gutters: click on a "
+                       "roof — gutters along its eaves and their downpipes; "
+                       "on a gutter, a downpipe more; on a downpipe, it "
+                       "goes. Chimney: click on a slope — it goes up "
+                       "through the roof, 60 cm over the highest of it "
+                       "within 3 m. Dormer: click on a slope — its front "
+                       "there, with the library's window, its own roof. "
+                       "Solar: click on a slope — it fills with solar "
+                       "panels, 30 cm off its edges and round what stands "
+                       "on it"}
+        if kind == "canopy" and not cut:
+            # a CANOPY (R4): its own fields — Opening / Roof window /
+            # Gutters still a click away, on the roofs there
+            return ([] if edition.lite() else [mode])                 + self._canopy_options()
+        if cut and o["shape"] == "drain":
+            # GUTTERS (R6, 05/12/2026): what a click gives a roof
+            return [mode,
+                    {"key": "tgtr", "label": "Gutter", "kind": "segments",
+                     "value": o.get("tgtr", "half"),
+                     "choices": [("half", "Half-round"), ("box", "Box")],
+                     "tip": "Its section — a hidden roof has its own, a "
+                            "butterfly and a flat one behind a parapet "
+                            "take downpipes only"},
+                    {"key": "tgtw", "label": "Width", "kind": "len",
+                     "value": float(o.get("tgtw", 0.15)), "min": 0.08,
+                     "max": 0.40, "step": 0.005},
+                    {"key": "tdpd", "label": "Downpipe ⌀", "kind": "len",
+                     "value": float(o.get("tdpd", 0.08)), "min": 0.05,
+                     "max": 0.20, "step": 0.005}]
+        if cut and o["shape"] == "chim":
+            # a CHIMNEY (R5 lot 2 — roofchim.py): what a click puts there
+            from . import roofchim as CH
+            metal = o.get("chk") == "metal"
+            got = [mode,
+                   {"key": "chk", "label": "", "kind": "segments",
+                    "value": "metal" if metal else "masonry",
+                    "choices": [("masonry", "Masonry"),
+                                ("metal", "Metal flue")],
+                    "tip": "A masonry shaft, its flue open at the top, or a "
+                           "steel pipe with its cone — from the level's "
+                           "floor up (its window: just over the roof)"}]
+            if metal:
+                return got + [
+                    {"key": "chfs", "label": "⌀", "kind": "segments",
+                     "value": o.get("chfs", "0.2"),
+                     "choices": [(f"{v:g}", f"{round(v * 100)}")
+                                 for v in CH.FLUE_SIZES],
+                     "tip": "Its diameter (cm)"}]
+            return got + [
+                {"key": "chms", "label": "Size", "kind": "segments",
+                 "value": o.get("chms", "0.6x0.6"),
+                 "choices": [(f"{w:g}x{d:g}",
+                              f"{round(w * 100)}×{round(d * 100)}")
+                             for w, d in CH.MASONRY_SIZES],
+                 "tip": "Its width along the eaves × its depth (cm)"},
+                {"key": "chcap", "label": "Cap", "kind": "segments",
+                 "value": o.get("chcap", "slab"),
+                 "choices": [("none", "None"), ("slab", "Slab"),
+                             ("hood", "Hood")],
+                 "tip": "Over its flue: nothing, a concrete slab on four "
+                        "piers, or a little hood of two slopes"}]
+        if cut and o["shape"] == "dorm":
+            # a DORMER (R5 lot 3 — roofdormer.py): what a click puts there
+            # (its window: the one chosen in the library's windows)
+            from . import roofdormer as DM
+            return [mode,
+                    {"key": "dmk", "label": "Roof", "kind": "segments",
+                     "value": o.get("dmk", "gable"),
+                     "choices": [("gable", "Gable"), ("shed", "Shed"),
+                                 ("flat", "Flat")],
+                     "tip": "Its own roof: two slopes as the roof's, one "
+                            "falling to its front, or flat. Its window: "
+                            "the one chosen in the library's windows — "
+                            "click on a dormer to give it these"},
+                    {"key": "dmw", "label": "Width", "kind": "segments",
+                     "value": o.get("dmw", "1.6"),
+                     "choices": [(f"{v:g}", f"{round(v * 100)}")
+                                 for v in DM.WIDTHS],
+                     "tip": "Over its walls (cm) — wider when its window "
+                            "wants it"}]
+        if cut and o["shape"] == "sol":
+            # SOLAR PANELS (R7 lot 1 — roofsolar.py): what a click fills a
+            # slope with
+            return [mode,
+                    {"key": "sosz", "label": "Panel", "kind": "segments",
+                     "value": o.get("sosz", "228x113"),
+                     "choices": [("228x113", "228×113"),
+                                 ("170x100", "170×100")],
+                     "tip": "The market's two (cm) — 580 W and 370 W, "
+                            "changed in the roof's window. Click on a slope "
+                            "that has panels to give it these"},
+                    {"key": "soor", "label": "", "kind": "segments",
+                     "value": o.get("soor", "portrait"),
+                     "choices": [("portrait", "Portrait"),
+                                 ("landscape", "Landscape")],
+                     "tip": "Their long side up the slope, or along it — "
+                            "the one that fits more is not always the same"},
+                    {"key": "somt", "label": "", "kind": "segments",
+                     "value": o.get("somt", "top"),
+                     "choices": [("top", "On top"), ("in", "Built in")],
+                     "tip": "On rails, 5 cm over the roof — or in the "
+                            "roof, almost flush with it, flashed round"},
+                    {"key": "sofc", "label": "Faces", "kind": "segments",
+                     "value": o.get("sofc", "south"),
+                     "choices": [("north", "North"), ("south", "South")],
+                     "tip": "On a flat roof: the way its rows look, by the "
+                            "project's North — the equator's side (South "
+                            "north of it, North south of it). Tilted 15° on "
+                            "frames, twice their height apart: no shade "
+                            "from one on the next"}]
+        if cut and o["shape"] == "hole":
+            return [mode,
+                    {"key": "hole_by", "label": "", "kind": "icons",
+                     "value": o.get("hole_by", "rect")
+                     if self.tool_element() == "roof" else None,
+                     "choices": HOLE_SHAPES},
+                    {"key": "hfill", "label": "Closed by", "kind": "segments",
+                     "value": o.get("hfill", "flat"),
+                     "choices": [("open", "Open"), ("flat", "Flat glass"),
+                                 ("dome", "Dome"), ("pyramid", "Pyramid")],
+                     "tip": "What closes it: nothing (a light well, a "
+                            "chimney's way), a flat glass, a dome or a "
+                            "pyramid of glass — the roof's openings all "
+                            "the same (its window changes them)"},
+                    {"key": "hcurb", "label": "Upstand", "kind": "len",
+                     "value": float(o.get("hcurb", 0.15)), "min": 0.0,
+                     "max": 1.0, "step": 0.05,
+                     "tip": "An upstand round it, over the roof (0 = none)"}]
+        if cut:
+            from . import roofcut as RC
+            return [mode,
+                    {"key": "wsize", "label": "Size", "kind": "segments",
+                     "value": o.get("wsize", "0.78x1.18"),
+                     "choices": [(f"{w}x{ln}",
+                                  f"{round(w * 100)}×{round(ln * 100)}")
+                                 for w, ln in RC.WINDOW_SIZES],
+                     "tip": "Width along the eaves × length up the slope "
+                            "(cm) — the sizes roof windows are sold in"}]
+        opts = ([] if edition.lite() else [mode]) + [
+                {"key": "shape", "label": "", "kind": "icons",
                  "value": self._lit("roof", o), "choices": ROOF_SHAPES},
                 {"key": "kind", "label": "Type", "kind": "segments",
                  "value": kind,
@@ -3709,25 +3965,54 @@ class ArchXQ:
                              ("flat", "Flat"), ("shed", "Shed"),
                              ("hidden", "Hidden"),
                              ("butterfly", "Butterfly"),
-                             ("mansard", "Mansard")],
+                             ("mansard", "Mansard"),
+                             ("profile", "Profile"),
+                             ("tower", "Tower")],
                  "tip": "Gable: two slopes, a triangle of wall at each end. "
                         "Hip: four slopes. Flat: a slab, with a parapet if "
                         "you like. Shed: one slope. Hidden: low slopes "
-                        "behind a parapet, with a gutter"}]
-        if not flat:
+                        "behind a parapet, with a gutter. Profile: any "
+                        "section, its junctions dragged by their grips. "
+                        "Tower: a round room's — a cone, a bell or a dome"}]
+        if kind == "tower":
+            # a TOWER's (T — rooftower.py): its form, its sides, its finial
+            opts.append({"key": "tform", "label": "Form", "kind": "segments",
+                         "value": o.get("tform", "cone"),
+                         "choices": [("cone", "Cone"), ("bell", "Bell"),
+                                     ("dome", "Dome")],
+                         "tip": "Cone: straight to its tip. Bell: its sides "
+                                "curved in, flaring out at the eaves. Dome: "
+                                "round over the top"})
+            if o.get("tform", "cone") != "dome":
+                opts.append({"key": "tsides", "label": "Sides",
+                             "kind": "segments",
+                             "value": int(o.get("tsides", 0) or 0),
+                             "choices": [(0, "Smooth"), (6, "6"), (8, "8"),
+                                         (12, "12"), (16, "16")],
+                             "tip": "Smooth: round, one surface. 6 to 16: "
+                                    "faceted, its hips drawn — standing "
+                                    "round the round wall"})
+            opts.append({"key": "tip", "label": "Finial", "kind": "segments",
+                         "value": o.get("tip", "ball"),
+                         "choices": [("none", "None"), ("ball", "Ball"),
+                                     ("spike", "Spike")],
+                         "tip": "What stands on its tip"})
+        if not flat and kind != "profile":
             opts.append({"key": "slope", "label": "Slope", "kind": "len",
                          "value": o["slope"], "min": 5.0, "max": 75.0,
                          "step": 5.0, "suffix": "°"})
         if not hidden:
             opts.append({"key": "overhang",
-                         "label": "Eaves" if kind in ("gable", "shed")
+                         "label": "Eaves" if kind in ("gable", "shed",
+                                                      "profile")
                          else "Overhang", "kind": "len",
                          "value": o["overhang"], "min": 0.0, "max": 3.0,
                          "step": 0.05,
                          "tip": "How far it reaches past the walls"
-                         + (" along the eaves" if kind in ("gable", "shed")
+                         + (" along the eaves" if kind in ("gable", "shed",
+                                                          "profile")
                             else "")})
-        if kind in ("gable", "shed"):
+        if kind in ("gable", "shed", "profile"):
             opts.append({"key": "go", "label": "Gable ends", "kind": "len",
                          "value": o["go"], "min": 0.0, "max": 3.0,
                          "step": 0.05, "tip": "How far it reaches past the "
@@ -3739,10 +4024,13 @@ class ArchXQ:
         opts.append({"key": "zmode", "label": "Height", "kind": "segments",
                      "value": o["zmode"],
                      "choices": [("walls", "On the walls"),
-                                 ("own", "Its own")],
-                     "tip": "On the top of the level's walls, or its eaves "
+                                 ("own", "Its own"),
+                                 ("beams", "On the beams")],
+                     "tip": "On the top of the level's walls, its eaves "
                             "at a height of their own (a lean-to on "
-                            "columns, a porch lower than the house)"})
+                            "columns, a porch lower than the house), or on "
+                            "the top of the beams under its eaves (a "
+                            "porch, a veranda)"})
         if o["zmode"] == "own":
             opts.append({"key": "zh", "label": "Eaves at", "kind": "len",
                          "value": o["zh"], "min": 0.5, "max": 50.0,
@@ -3779,7 +4067,20 @@ class ArchXQ:
         """A roof turned hidden starts at 10° (sheets); turned back from
         hidden, at 30° (tiles) — unless the slope is set with it."""
         k = changes.get("kind")
-        if k is None or "slope" in changes or k == before.get("kind"):
+        if k is None or k == before.get("kind"):
+            return changes
+        if k == "tower" and "slope" not in changes:
+            from . import rooftower as RT
+            return dict(changes, slope=RT.SLOPE)      # (a spire is steep)
+        if before.get("kind") == "tower" and k != "flat" and \
+                "slope" not in changes:
+            return dict(changes, slope=30.0)
+        if k == "profile" and "prof" not in changes \
+                and before.get("corners"):
+            # R3: turned into a profile roof — the same section it had
+            from . import roofprofile as RPF
+            return dict(changes, **RPF.from_roof(before))
+        if "slope" in changes:
             return changes
         if k == "hidden":
             return dict(changes, slope=10.0)
@@ -5508,6 +5809,13 @@ class ArchXQ:
                                        n=n, p=path), 8000)
 
     def _on_struct_option(self, element: str, key: str, value) -> None:
+        if element == "roof" and key in self.CANOPY_KEYS:
+            # a CANOPY's field (R4): the next one's — and the selected
+            # canopies take it, as from the library
+            self.library_pick("roof", {key: value})
+            if key in ("czmode", "ccov"):
+                QTimer.singleShot(0, self._refill_options)
+            return
         if element == "roof" and key == "kind":
             # as its library card: the slope that suits it, and the roofs
             # selected take it (their outline made a rectangle if pitched)
@@ -5544,6 +5852,42 @@ class ArchXQ:
             QTimer.singleShot(0, self._refill_options)
             QTimer.singleShot(0, lambda: self.start_struct_tool("slab"))
             return
+        if element == "roof" and key == "mode":
+            # «Roof | Opening | Roof window» (R1, 05/12/2026): the tool
+            # goes on at once in that mode, a roof with the shape it had
+            if value in self.ROOF_ACTS:
+                if o.get("shape") not in self.ROOF_ACTS:
+                    o["roof_by"] = o.get("shape", "walls")
+                o["shape"] = value
+            else:
+                back = o.get("roof_by", "walls")
+                o["shape"] = back if back not in self.ROOF_ACTS \
+                    else "walls"
+            QTimer.singleShot(0, self._refill_options)
+            if o["shape"] == "walls" and o.get("kind") != "canopy":
+                return            # (a one-click action: its icon does it)
+            QTimer.singleShot(0, lambda: self.start_struct_tool("roof"))
+            return
+        if element == "roof" and key in ("dmk", "dmw"):
+            o[key] = value                      # (a dormer's — R5 lot 3)
+            return
+        if element == "roof" and key in ("sosz", "soor", "somt", "sofc"):
+            o[key] = value                      # (solar panels' — R7)
+            return
+        if element == "roof" and key in ("chk", "chms", "chfs", "chcap"):
+            o[key] = value                      # (a chimney's — R5 lot 2)
+            if key == "chk":
+                QTimer.singleShot(0, self._refill_options)
+            return
+        if element == "roof" and key in ("hfill", "hcurb", "wsize", "tgtr",
+                                         "tgtw", "tdpd"):
+            o[key] = value
+            if key == "hcurb":
+                o[key] = round(max(0.0, float(value or 0.0)), 4)
+            if key in ("tgtw", "tdpd"):
+                lo, hi = (0.08, 0.40) if key == "tgtw" else (0.05, 0.20)
+                o[key] = round(min(max(float(value or lo), lo), hi), 4)
+            return
         if element == "slab" and key == "offset" and o.get("block"):
             # a BLOCK's top is its base + its height: the «Top» typed moves
             # its base (his file, 20/11/2026: Top 0 typed, the block stayed
@@ -5563,10 +5907,10 @@ class ArchXQ:
                 key == "shape" and element in ("column", "slab",
                                                "footing")):
             QTimer.singleShot(0, self._refill_options)   # fields come / go
-        if key == "hole_by":                 # a slab opening, drawn anew
-            QTimer.singleShot(0, self._refill_options)   # its icon lit
-            QTimer.singleShot(0, lambda: self.start_struct_tool("slab"))
-            return
+        if key == "hole_by":                 # a slab's / a roof's opening,
+            QTimer.singleShot(0, self._refill_options)   # drawn anew, its
+            QTimer.singleShot(0, lambda: self.start_struct_tool(element))
+            return                                       # icon lit
         # columns SELECTED take it (below); else the row just placed
         # follows its bar — live (his ask, 2026-10-03)
         picked = self._lib_picked()[0] == element
@@ -5605,6 +5949,7 @@ class ArchXQ:
                 "ramp": self.bramp_opts, "roof": self.roof_opts,
                 "guard": self.guard_opts,
                 "glazing": self.glazing_opts,
+                "interior": {}, "drapery": self.drapery_opts,
                 "street": self.street_opts,
                 "paving": self.paving_opts,
                 "profile": self.profile_opts,
@@ -5802,6 +6147,21 @@ class ArchXQ:
                 or bool(ids) and key not in PHASE_OF and te is None
                 and self.element in PHASE_OF)
 
+    def _lib_stamp(self, key) -> tuple:
+        """What the library drawn depends on, read cheaply: the document
+        (its stored object, its version), the selection, the phase, element
+        and tool, their options."""
+        sc = self.viewport.scene
+        te = self.tool_element()
+        return ((getattr(sc, "plugin_data", None) or {}).get(compat.KEY),
+                (compat.data_version(sc),
+                 frozenset(g.uid for g in compat.selected_groups(
+                     self.viewport)),
+                 self.current, self.element, te, self.method,
+                 getattr(self, "_void_picked", None),
+                 tuple(repr(self._lib_opts(k))
+                       for k in sorted({key, self.element, te} - {None}))))
+
     def _library_show(self) -> None:
         """The right strip's library: of the elements selected (their type
         marked), else of the tool out, else of the element picked."""
@@ -5811,6 +6171,21 @@ class ArchXQ:
         self._remember_opts()            # a card, a bar: kept for next time
         key, ids = self._lib_picked()
         import time as _t
+        # drawn by ``refresh`` a moment ago and nothing it depends on has
+        # changed since: not again (after every commit the grip's, the
+        # card's… own call came right after refresh's — ~0.2 s each on
+        # his corporate building, tempo real 10/12/2026)
+        fresh = self.__dict__.pop("_lib_fresh", None)
+        # (1 s: the cascade of one commit — a card clicked after it is
+        # drawn again even if only HIS library of types changed)
+        if fresh is not None and _t.monotonic() - fresh[0] < 1.0:
+            try:
+                now = self._lib_stamp(key)
+                if now[0] is fresh[1] and now[1] == fresh[2]:
+                    self._lib_fresh = fresh      # (a second one too)
+                    return
+            except Exception:  # noqa: BLE001 — drawn again then
+                pass
         if not ids and _t.monotonic() - getattr(self, "_lib_from_strip",
                                                0.0) < 0.6:
             # a strip change being stored: its commit unselects for a moment
@@ -5867,6 +6242,10 @@ class ArchXQ:
             if rec is not None:
                 back = {v: k for k, v in LB.REC_KEYS.get(key, {}).items()}
                 opts = dict(self._lib_opts(key) or {})
+                if key == "drapery":     # (a door: no «Under the sill»)
+                    from . import interior as IN
+                    opts["_door"] = IN.to_floor(rec, self.doc())
+                    opts["span"] = IN.span_of(rec)
                 if key in ("door", "window") and "trim" not in rec:
                     # one with no trim / sill: shown as none (not the next
                     # one's)
@@ -5881,7 +6260,26 @@ class ArchXQ:
                                 louvred=False, pv_panes=0, oshape="rect",
                                 side="none", side_w=0.40, side_n=1,
                                 side_kick=0.0, top_n=None, leaf_n=None)
+                    # nor the TYPE's keys it lacks (his test, 12/12/2026: a
+                    # window clicked lit no card — its record had no bars,
+                    # the tool's last «Fixed with bars» lent it some; a
+                    # garage door without «garage» took the tool's roll-up):
+                    # what it lacks is what it is BUILT as (structure)
+                    from .structure import window_leaves
+                    opts.update(top_h=0.0, leaves=1)
+                    if key == "window":
+                        opts.update(op="fixed", bars_x=0, bars_z=0,
+                                    leaves=window_leaves(rec))
+                        for i in range(1, 7):
+                            opts[f"role{i}"], opts[f"lw{i}"] = None, 0.0
+                    else:
+                        opts.update(op="swing", leaf="solid", pocket=False,
+                                    top="square", glass="clear",
+                                    garage="sectional")
+                        opts.pop("pattern", None)
                 opts.update({back.get(k, k): v for k, v in rec.items()})
+                if key == "roof" and rec.get("kind") == "canopy":
+                    opts.update(self._canopy_opts(rec))   # (R4)
                 if key == "column":              # its own outline, or none
                     opts["pts"] = rec.get("pts")
                     opts["curves"] = rec.get("curves")
@@ -6144,10 +6542,48 @@ class ArchXQ:
         if not on and before:
             QTimer.singleShot(0, lambda: self._split.setSizes(before))
 
+    #: a bar being dragged: its last values, not drawn yet (key, changes)
+    _lib_live_next = None
+    #: the document read for this drag: (data version, scene, doc)
+    _drag_got = None
+
     def library_live(self, key: str, changes: dict) -> None:
         """A library slider DRAGGED («Open»): the selected doors redrawn as
         it goes — their groups only, no undo step, nothing stored; let go,
-        ``library_pick`` stores it (one Ctrl+Z)."""
+        ``library_pick`` stores it (one Ctrl+Z).
+        Drawn once the events waiting are through, with the LAST values
+        only: a step that took longer than the mouse's move left the
+        shape trailing behind it, step after step (09/12/2026 —
+        PLANO_TEMPO_REAL.md)."""
+        first = self._lib_live_next is None
+        self._lib_live_next = (key, dict(changes))
+        if first:
+            QTimer.singleShot(0, self._library_live_due)
+
+    def _library_live_due(self) -> None:
+        job, self._lib_live_next = self._lib_live_next, None
+        if job is None or not self.alive:      # let go meanwhile: stored
+            return
+        try:
+            self._library_live_now(*job)
+        except Exception:  # noqa: BLE001 — a preview: never stuck
+            compat.log_error("library_live")
+
+    def _drag_doc(self) -> dict:
+        """The document as stored, read ONCE for a drag (a read: ~50 ms on
+        his corporate building, ~400 ms when its foundations are worked
+        out again — at every step, 09/12/2026). Read again when anything
+        but our own previews changed the scene (``compat.data_version``);
+        forgotten when the drag ends (``_live_back``). A top-level copy,
+        as ``doc()`` gives while painting."""
+        sc = self.viewport.scene
+        v = compat.data_version(sc)
+        got = self._drag_got
+        if v is None or got is None or got[0] != v or got[1] is not sc:
+            got = self._drag_got = (v, sc, self.doc())
+        return dict(got[2])
+
+    def _library_live_now(self, key: str, changes: dict) -> None:
         from . import structure as S
         from . import walls as W
         if any(k.startswith("tl:") for k in changes):
@@ -6172,7 +6608,7 @@ class ArchXQ:
             if first:
                 QTimer.singleShot(60, self._copies_live)
             return
-        doc = self.doc()
+        doc = self._drag_doc()
         walls = {w["id"]: w for w in doc["walls"]}
         ops = {o["id"]: o for o in doc["openings"]}
         flights = {e["id"]: e for e in doc["structure"]
@@ -6207,7 +6643,8 @@ class ArchXQ:
         # glass grids, low walls and roofs: their bars live too (his test,
         # 2026-10-15: nothing moved while dragging — «as if held back»)
         extras = {e["id"]: e for e in doc["structure"]
-                  if e.get("type") in ("glazing", "guard", "roof", "profile")}
+                  if e.get("type") in ("glazing", "guard", "roof", "profile",
+                                       "drapery")}
         for g in compat.selected_groups(self.viewport):
             rid = compat._rec(g).get("id")
             faces = None
@@ -6269,7 +6706,7 @@ class ArchXQ:
                 continue
             self._live_meshes.setdefault(g, g.mesh)   # put back before storing
             g.mesh = compat.mesh_of(faces)
-        compat.touch_scene(self.viewport)
+        compat.touch_scene(self.viewport, light=True)
 
     #: the last values of a bar being dragged over the copies, not yet shown
     _copy_live_next = None
@@ -6282,7 +6719,7 @@ class ArchXQ:
         sizes, self._copy_live_next = self._copy_live_next, None
         if sizes is None:                    # let go meanwhile
             return
-        doc = self._live(self.doc())
+        doc = self._live(self._drag_doc())
         info = S.levels_info(doc, model.elevations)
         recs = {e["id"]: e for e in doc["structure"] if e["type"] == "copy"}
         drawn = False
@@ -6300,7 +6737,7 @@ class ArchXQ:
                 g.mesh = compat.mesh_of(faces)
                 drawn = True
         if drawn:
-            compat.touch_scene(self.viewport)
+            compat.touch_scene(self.viewport, light=True)
 
     @staticmethod
     def _bay_fill(doc: dict, op_id: str) -> dict:
@@ -6365,11 +6802,16 @@ class ArchXQ:
             if faces:
                 self._live_meshes.setdefault(g, g.mesh)
                 g.mesh = compat.mesh_of(faces)
-        compat.touch_scene(self.viewport)
+        compat.touch_scene(self.viewport, light=True)
 
     #: a move bar's keys: not options of the next one drawn — what the
     #: SELECTED ones are moved by («_along» / «_across»: a flight's own way)
     MOVE_KEYS = ("pos", "_along", "_across", "_fill")
+    #: the roof bar's modes that act ON a roof (Pro — PLANO_TELHADOS_2):
+    #: an opening, a roof window (R1), gutters and downpipes (R6)
+    ROOF_ACTS = ("hole", "rwin", "drain", "chim", "dorm", "sol")
+    #: a CANOPY's bar fields (R4)
+    CANOPY_KEYS = ("ccov", "csup", "cproj", "cslope", "czmode", "czh")
 
     def library_dyn(self, key: str, opts: dict) -> tuple:
         """The library's bars for the SELECTION (his ask, 2026-10-10: move
@@ -6588,6 +7030,8 @@ class ArchXQ:
         """The groups a slider reshaped get their own meshes back (the
         stored rebuild replaces them — and Ctrl+Z must find them as built)."""
         self._copy_live_next = None          # (one still waiting: too late)
+        self._lib_live_next = None           # (a bar's step: too late too)
+        self._drag_got = None                # the drag's reading: forgotten
         for g, m in self._live_meshes.items():
             g.mesh = m
         self._live_meshes.clear()
@@ -6641,6 +7085,9 @@ class ArchXQ:
             return rec, (tab.change() if tab is not None else None)
 
         def back() -> None:
+            self.__dict__.pop("_win_ctx", None)   # (its joins: let go)
+            self.__dict__.pop("_win_boxes", None)
+            self.__dict__.pop("_win_drops", None)
             if self._live_meshes:
                 self._live_back()
                 compat.touch_scene(self.viewport, light=True)
@@ -6653,6 +7100,69 @@ class ArchXQ:
         except Exception:  # noqa: BLE001 — the window works without it
             import traceback
             traceback.print_exc()
+            return
+        if kind == "wall":
+            # its level's drops (and the walls' boxes) read as it opens
+            QTimer.singleShot(0, lambda: self._wall_warm(dlg, read))
+            now = getattr(dlg, "_apply_now", None)
+            if callable(now):
+                def applied_w() -> None:
+                    now()
+                    QTimer.singleShot(0, lambda: self._wall_warm(dlg, read))
+                dlg._apply_now = applied_w
+        if kind == "opening":
+            # its level's joins read as it opens, not at its first change
+            # (~200 ms on his corporate building: the first step stuck) —
+            # and again after an Apply (stored: they were let go)
+            QTimer.singleShot(0, lambda: self._win_warm(dlg, read))
+            now = getattr(dlg, "_apply_now", None)
+            if callable(now):
+                def applied() -> None:
+                    now()
+                    QTimer.singleShot(0, lambda: self._win_warm(dlg, read))
+                dlg._apply_now = applied
+
+    def _wall_warm(self, dlg, read) -> None:
+        """A wall's window: its preview drawn once, as it stands, and put
+        back — the walls' boxes and its level's drops read now, not at its
+        first change; then it follows a change at once."""
+        try:
+            self._live_wall_rec(*read())
+            self._live_back()
+            compat.touch_scene(self.viewport, light=True)
+            live = getattr(dlg, "_axq_live", None)
+            if live is not None:
+                live.cost = 0.0
+        except Exception:  # noqa: BLE001 — read at its first change then
+            pass
+
+    def _win_warm(self, dlg, read) -> None:
+        """The joins of an opening's wall's level, read into ``_win_ctx``
+        (``_live_opening_rec``'s) — nothing drawn. Then its window follows
+        a change at once (livewin: a quick redraw does not wait for the
+        value to stand still — it was not known quick before its first)."""
+        from . import structure as S
+        try:
+            from . import cornerwin as CW
+            o = read()[0]
+            doc = self.doc()
+            by_id = {w["id"]: w for w in doc["walls"]}
+            if o.get("wall") not in by_id:
+                return
+            # (the walls as the preview reads them: their type's layers)
+            ids = CW.walls_of(doc, o) | {o["wall"]}
+            typed = {i: self._typed_wall(doc, by_id[i]) for i in ids
+                     if i in by_id}
+            d2 = dict(doc, walls=[typed.get(x["id"], x)
+                                  for x in doc["walls"]])
+            S.walls_live(d2, model.elevations, list(typed),
+                         doc["openings"],
+                         self.__dict__.setdefault("_win_ctx", {}))
+            live = getattr(dlg, "_axq_live", None)
+            if live is not None:
+                live.cost = 0.0      # (its next redraw says how quick)
+        except Exception:  # noqa: BLE001 — read at its first change then
+            pass
 
     #: from this many elements «to all of them» shows its bar
     BUSY_FROM = 2
@@ -6709,10 +7219,31 @@ class ArchXQ:
                               for x in doc["walls"]])
         if mat is not None:
             d2 = M.merge(d2, mat)
-        made = S.wall_live(d2, model.elevations, w["id"],
-                           d2.get("openings") or [])
+        # the level read with the walls that can touch it alone (its
+        # joins, drops, frames: ~330 ms of 119 walls at every change on his
+        # corporate building — tempo real item 3, 11/12/2026)
+        from . import fastcommit as FC
+        boxes = self.__dict__.get("_win_boxes")
+        if boxes is None:
+            boxes = self._win_boxes = compat.wall_boxes(self.viewport)
+        try:
+            near = FC.walls_touching(d2, [w["id"]], boxes)
+        except Exception:  # noqa: BLE001 — the whole level then
+            near = None
+        made = S.walls_live(d2, model.elevations, [w["id"]],
+                            d2.get("openings") or [], None, near,
+                            self.__dict__.setdefault("_win_drops", {})
+                            ).get(w["id"])
         if not made or not made[0]:
             return
+        # its paint: on a foundation or not as the last build says (OK
+        # reads it again) — each change read the foundations of the whole
+        # building: ~170 ms on his corporate one (tempo real item 3)
+        try:
+            S.founded_now(doc, [w["id"]])          # (the document as stored)
+            S._FD_PARTS[0] = S._fd_parts(d2)
+        except Exception:  # noqa: BLE001 — read then, as ever
+            pass
         self._live_back()
         self._live_put(w["id"], "wall", made[0], d2)
         for op, parts in made[1]:
@@ -6742,7 +7273,7 @@ class ArchXQ:
 
     #: the elements whose window shows them live (their Shape tab too —
     #: his test, 18/11/2026: a beam's section and curve waited for Apply)
-    LIVE_STRUCT = ("column", "beam", "footing")
+    LIVE_STRUCT = ("column", "beam", "footing", "drapery")
 
     def _live_struct_rec(self, rec: dict, mat=None) -> None:
         """A column / beam / footing as its window says — built with its
@@ -6794,7 +7325,11 @@ class ArchXQ:
                   walls=[typed.get(x["id"], x) for x in doc["walls"]])
         if mat is not None:
             d2 = M.merge(d2, mat)
-        built = S.walls_live(d2, model.elevations, list(typed), ops)
+        # the level's joins read ONCE while the window is open (they check
+        # themselves: its walls, slabs, beams) — ~190 ms of every change on
+        # his corporate building (tempo real, 11/12/2026)
+        built = S.walls_live(d2, model.elevations, list(typed), ops,
+                             self.__dict__.setdefault("_win_ctx", {}))
         made = built.get(wall["id"])
         if not made or not made[0]:
             return
@@ -6873,7 +7408,7 @@ class ArchXQ:
                 pv, lambda x, y: PLOT_Z + _T.ground_at(plot, (x, y)) + h)
         if k not in ("wall", "opening", "column", "beam", "slab", "stair",
                      "ramp", "roof", "guard", "glazing", "street",
-                     "footing") \
+                     "footing", "drapery") \
                 or not rid \
                 or edition.lite() and is_pro(k):
             return None
@@ -6887,6 +7422,12 @@ class ArchXQ:
             zs = [v.position.z() for v in sel[0].mesh.vertices]
             z = max(zs) if zs else info[e["level"]]["z0"]
             return k, rid, G.pad_grips(e, z, edit=not edition.lite())
+        if k == "drapery":                     # a curtain (interiorui.py)
+            from . import interior as IN
+            from . import interiorui as IU
+            e = next((x for x in doc["structure"] if x["id"] == rid), None)
+            at = IN.place(e, doc, info) if e is not None else None
+            return None if at is None else (k, rid, IU.grips(e, at))
         if k == "glazing":                     # a glass grid (glazing.py)
             e = next((x for x in doc["structure"] if x["id"] == rid), None)
             if e is None or e["level"] not in info:
@@ -6917,16 +7458,23 @@ class ArchXQ:
             under = info[e["level"]]["under"]
             roofs = GD.roofs_of(doc, e["level"], under, z0) if on == "roof" \
                 else []
+            # on a PITCHED roof (R5): its grips on the slope, as it stands
+            pitched = GD.sloped_roof(e, S.roof_regions(
+                doc, e["level"], z0, under)) if on == "roof" else None
             foot, _f = GD.support(e, z0, ground, slabs, roofs, under,
-                                  GD.raised(doc, e["level"]))
+                                  GD.raised(doc, e["level"]), pitched)
             return k, rid, G.guard_grips(e, z0, foot)
         if k in ("stair", "ramp", "roof"):     # phase 2 (2026-10-13)
             e = next((x for x in doc["structure"] if x["id"] == rid), None)
             if e is None or e["level"] not in info:
                 return None
             if k == "roof":
-                return k, rid, G.roof_grips(e, S.roof_base(
-                    e, info[e["level"]]))
+                got = G.roof_grips(e, S.roof_base(e, info[e["level"]]))
+                if e.get("chim") and not edition.lite():
+                    got = got + self._chimney_grips(doc, e)
+                if e.get("dorm") and not edition.lite():
+                    got = got + self._dormer_grips(doc, e)
+                return k, rid, got
             from . import ramps as R
             zs, ze = R.heights(e, doc, model.elevations)
             if k == "stair":
@@ -6948,6 +7496,17 @@ class ArchXQ:
                                 for g in G.hole_grips(
                                     j, [tuple(p) for p in h], z)]
             if k == "column":
+                rf = S.column_on_roof(doc, info, e["level"], e)
+                if rf is not None:
+                    # on the ROOF (R5): its grips read from the roof's
+                    # top at its centre, as from a floor (its own numbers:
+                    # no hairline shrink, or a still drag would write it)
+                    hh = e.get("height", "level")
+                    top = rf[0] + (li["under"] - li["z0"] if hh == "level"
+                                   else float(hh))
+                    bot = rf[0] + float(e.get("base", 0.0))
+                    return k, rid, G.column_grips(
+                        e, top, rf[0], bot, edit=not edition.lite())
                 top = li["under"] if e.get("height", "level") == "level" \
                     else li["z0"] + float(e["height"])
                 # its foot as built: down to a pit's floor under it
@@ -7026,7 +7585,7 @@ class ArchXQ:
                 return G.opening_changed(doc, o["id"], grip.key, v,
                                          self._wall_height(w))
         if kind in ("column", "beam", "slab", "stair", "ramp", "roof",
-                    "guard", "glazing", "street", "footing"):
+                    "guard", "glazing", "street", "footing", "drapery"):
             return G.element_changed(doc, rid, grip.key, v, grip)
         if kind == "opening":
             o = next((x for x in doc["openings"] if x["id"] == rid), None)
@@ -7112,7 +7671,30 @@ class ArchXQ:
             return G.beam_end_magnets(doc, rid, grip.key, grip.p[2])
         if kind == "beam":
             return G.beam_magnets(doc, rid, grip.key, grip.p[2])
-        if kind == "slab" or (kind == "roof" and grip.key.startswith("s")):
+        if kind == "roof" and grip.key[:1] == "j":
+            # a profile roof's junction (R3): onto its other junctions'
+            # heights — a level line through each
+            e = next((x for x in doc["structure"] if x["id"] == rid), None)
+            prof = (e or {}).get("prof") or []
+            i = grip.extra.get("j", -1)
+            if not 0 <= i < len(prof):
+                return []
+            z0 = float(prof[i][1])
+            return [("ln", (0.0, round(float(z) - z0, 4), 1.0, 0.0),
+                     (grip.p[0], grip.p[1], grip.p[2] + float(z) - z0))
+                    for z in sorted({round(float(p[1]), 4) for k, p in
+                                     enumerate(prof) if k != i})]
+        if kind == "roof" and grip.key == "r":
+            # a gable's ridge (R3 lot 3): along at its height, and up /
+            # down over the middle (both slopes the same)
+            ym = float(grip.extra.get("ym", 0.0))
+            p, ax = grip.p, grip.axis
+            return [("ln", (0.0, 0.0, 1.0, 0.0), p),
+                    ("ln", (round(-ym, 4), 0.0, 0.0, 1.0),
+                     (p[0] - ax[0] * ym, p[1] - ax[1] * ym, p[2]))]
+        if kind == "roof" and grip.key[:1] == "b":
+            return [0.0]                 # a profile's slope straight again
+        if kind == "slab" or (kind == "roof" and grip.key[:1] in ("s", "v")):
             # (a roof's side: onto the walls' faces, as a slab's side)
             return G.slab_magnets(doc, rid, grip.key, grip.p[2])
         if kind == "guard":
@@ -7162,7 +7744,7 @@ class ArchXQ:
             self._live_back()
             compat.terrain_live(self.viewport, new, PLOT_Z, PLOT_COLOR,
                                 self._live_meshes)
-            compat.touch_scene(self.viewport)
+            compat.touch_scene(self.viewport, light=True)
             return
         self._live_back()                  # from as built, every step
         ow = {w["id"]: w for w in old["walls"]}
@@ -7180,14 +7762,20 @@ class ArchXQ:
                 if i in oo:
                     hosts |= CW.walls_of(old, oo[i])
         info = S.levels_info(new, model.elevations)
-        built = S.walls_live(new, model.elevations, hosts, ops)
+        # the level's joins and drops kept through the drag (they check
+        # themselves: read again when its walls / slabs / beams change) —
+        # an opening's grip worked out every corner of the level at each
+        # step, ~450 ms on his corporate building (09/12/2026)
+        ctx = self.__dict__.setdefault("_grip_ctx", {})
+        built = S.walls_live(new, model.elevations, hosts, ops, ctx)
         # columns, beams, slabs a grip changed
         oe = {e["id"]: e for e in old.get("structure") or []}
         els = {e["id"] for e in new.get("structure") or []
                if e != oe.get(e["id"])}
         # a glass grid in an Opening that moved / grew: redrawn with it
         els |= {e["id"] for e in new.get("structure") or []
-                if e.get("type") == "glazing" and e.get("op") in ops_ch}
+                if e.get("type") in ("glazing", "drapery")
+                and e.get("op") in ops_ch}
         made_els = S.elements_live(new, model.elevations, els) if els else {}
         for g in self.viewport.scene.groups:
             rec, k = compat._rec(g), compat.kind_of(g)
@@ -7203,14 +7791,21 @@ class ArchXQ:
                 w = nwalls.get(o["wall"])
                 if w is None or w["level"] not in info:
                     continue
-                faces = S.opening_live(new, model.elevations, o, ops)
+                made = built.get(o["wall"])
+                if made:          # read from its wall, built just above
+                    faces = next((p for op, p in made[1]
+                                  if op["id"] == rid
+                                  and not op.get("_pattern")), None)
+                else:
+                    faces = S.opening_live(new, model.elevations, o, ops)
             if faces:
                 self._live_meshes.setdefault(g, g.mesh)
                 g.mesh = compat.mesh_of(faces)
-        compat.touch_scene(self.viewport)
+        compat.touch_scene(self.viewport, light=True)
 
     def grip_store(self, doc: dict, kind: str, rid: str, note: str) -> None:
         """A grip let go: stored — one Ctrl+Z; it stays selected."""
+        self.__dict__.pop("_grip_ctx", None)      # (the drag's joins)
         if kind == "section":         # the line and its sheet, one Ctrl+Z
             self._sec_live = None
             self._section_store(doc, rid, note)
@@ -7269,6 +7864,7 @@ class ArchXQ:
 
     def grip_back(self) -> None:
         """A grip put back (Esc): as it was built."""
+        self.__dict__.pop("_grip_ctx", None)      # (the drag's joins)
         self._sec_live = None
         self._live_back()
         compat.touch_scene(self.viewport)
@@ -7448,6 +8044,95 @@ class ArchXQ:
             return None
         x, y, z = o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t
         return (x - p0[0]) * u[0] + (y - p0[1]) * u[1], z
+
+    def _profile_menu(self, sub, r: dict) -> None:
+        """A profile roof's right-click (R3): the slope under the mouse
+        split there, merged with the next one, covered solid / glass /
+        panels; the profile turned round."""
+        from PySide6.QtGui import QCursor
+        from . import roofprofile as RPF
+        try:
+            base, _t = self._roof_built(self._live(self.doc()), r)
+            pos = self.viewport.mapFromGlobal(QCursor.pos())
+            ray = compat.pixel_ray(self.viewport, pos.x(), pos.y())
+            got = RPF.hit(r, base, ray) if base is not None and ray else None
+        except Exception:  # noqa: BLE001 — never break the menu
+            compat.log_error("roof profile: menu")
+            got = None
+        rid = r["id"]
+        n = len(r.get("prof") or RPF.DEFAULT) - 1
+        if got is not None:
+            s, _bay, at, _d = got
+            cov = (list(r.get("pcov") or []) + ["solid"] * n)[s]
+            a = sub.addAction(tr("Split this slope here"))
+            a.setEnabled(len(r.get("prof") or RPF.DEFAULT) < RPF.MAX_PTS)
+            a.triggered.connect(lambda _=False, s=s, at=at: QTimer.singleShot(
+                0, lambda: self._profile_edit(
+                    rid, lambda x: RPF.split(x, s, at))))
+            if s < n - 1:
+                m = sub.addAction(tr("Merge with the next slope"))
+                m.triggered.connect(lambda _=False, s=s: QTimer.singleShot(
+                    0, lambda: self._profile_edit(
+                        rid, lambda x: RPF.merge(x, s))))
+            bend = list(r.get("pbend") or [])
+            if s < len(bend) and abs(float(bend[s])) > 1e-4:
+                st = sub.addAction(tr("Straighten this slope"))
+                st.triggered.connect(lambda _=False, s=s: QTimer.singleShot(
+                    0, lambda: self._profile_edit(
+                        rid, lambda x: RPF.bent(x, s, 0.0))))
+            for key, text in (("solid", "Solid"), ("glass", "Glass"),
+                              ("panel", "Opaque panels"),
+                              ("metal", "Metal sheet")):
+                if key == cov:
+                    continue                  # (what it is: no entry)
+                c = sub.addAction(tr("This slope: {c}", c=tr(text)))
+                c.triggered.connect(
+                    lambda _=False, s=s, k=key: QTimer.singleShot(
+                        0, lambda: self._profile_edit(
+                            rid, lambda x: RPF.covered(x, s, k))))
+        f = sub.addAction(tr("Mirror the profile"))
+        f.triggered.connect(lambda _=False: QTimer.singleShot(
+            0, lambda: self._profile_edit(rid, RPF.mirrored)))
+
+    def _metal_menu(self, sub, r: dict) -> None:
+        """A roof's right-click on a slope (R3 lot 4 — a MIXED roof, Marec
+        #78): that slope of metal sheets, or solid again."""
+        from PySide6.QtGui import QCursor
+        from . import edition
+        from . import roofmetal as RM
+        if edition.lite() or r.get("kind") not in RM.MIXED:
+            return
+        try:
+            base, wt = self._roof_built(self._live(self.doc()), r)
+            pos = self.viewport.mapFromGlobal(QCursor.pos())
+            ray = compat.pixel_ray(self.viewport, pos.x(), pos.y())
+            got = RM.hit_side(r, base, ray, wt) \
+                if base is not None and ray else None
+            every = RM.all_sides(r, base, wt) if got else set()
+        except Exception:  # noqa: BLE001 — never break the menu
+            compat.log_error("roof metal: menu")
+            got = None
+        if not got or got[0] is None:
+            return
+        side = got[0]
+        sides = RM.metal_sides(r)
+        now = sides is None or side in sides
+        a = sub.addAction(tr("This slope: {c}", c=tr(
+            "Solid" if now else "Metal sheet")))
+        a.triggered.connect(lambda _=False, s=side, m=not now:
+                            QTimer.singleShot(0, lambda: self._profile_edit(
+                                r["id"],
+                                lambda x: RM.toggled(x, s, m, every))))
+
+    def _profile_edit(self, rid: str, fn) -> None:
+        """A profile roof changed by ``fn`` (its record → the new one) —
+        one Ctrl+Z."""
+        doc = self._live(self.doc())
+        out = []
+        for x in doc.get("structure") or []:
+            out.append(fn(dict(x)) if x.get("id") == rid else x)
+        doc["structure"] = out
+        self._commit_all(doc)
 
     def _grid_menu(self, sub, wid: str) -> None:
         """The right-click's grid entries: a mullion / a transom added
@@ -7910,6 +8595,10 @@ class ArchXQ:
             return
         if key == "block":               # its own shelf, a slab's record
             key = "slab"
+        if key == "interior":            # a tool's card: its models
+            QTimer.singleShot(0, lambda t=changes.get("tool"):
+                              self._interior_open(t))
+            return
         if key in ("street", "paving") and "_go" in changes:
             # «Surroundings»: Street ↔ Paving — that tool, at once
             go = self.start_paving if changes["_go"] == "paving" \
@@ -7951,6 +8640,23 @@ class ArchXQ:
                                    changes.get("_tid"))
             QTimer.singleShot(0, self._library_show)
             return
+        if key == "roof":
+            # YOUR roof profiles (R3 lot 2 — roofuser.py): «Add» keeps the
+            # selected profile roof's; a card of them puts it on
+            if changes.get("_newtype") or changes.get("_types"):
+                self._roof_type_act(changes.get("_types") or "new",
+                                    changes.get("_tid"))
+                QTimer.singleShot(0, self._library_show)
+                return
+            if changes.get("rprof"):
+                from . import roofuser as RU
+                t = RU.get(changes["rprof"])
+                if t is None:
+                    return
+                opts["rprof"] = t["id"]
+                changes = RU.changes(t)
+            elif "kind" in changes or "prof" in changes:
+                opts["rprof"] = None         # (another card: not his)
         if key == "slab" and changes.get("block") and "t" not in changes \
                 and float(opts.get("t", 0.0)) < 0.30:
             changes = dict(changes, t=1.00)   # a block: 1 m to start
@@ -7972,6 +8678,22 @@ class ArchXQ:
             if lplan and self._lib_picked()[0] != "roof":
                 QTimer.singleShot(0, self._roof_lplan)
             changes = self._roof_kind_slope(changes, opts)
+            if "cover" in changes:
+                # a covering for the whole roof: a mixed one's slopes too
+                changes = dict(changes, mslopes=None)
+            if changes.get("kind") == "canopy"                     and opts.get("shape") in self.ROOF_ACTS:
+                # a canopy's card (R4): drawing canopies again, not cutting
+                back = opts.get("roof_by", "walls")
+                opts["shape"] = back if back not in self.ROOF_ACTS                     else "walls"
+            if changes.get("kind") == "canopy":
+                # a canopy's card: its tool at once (How-To 11, 12/12/2026
+                # — with «Over the walls» the roof's shape no tool was on,
+                # the card only set the next one: nothing to click until
+                # the lit «Roof» of the bar was clicked again). After the
+                # bar is refilled; not when canopies are selected (they
+                # take the card) nor when it is on already
+                QTimer.singleShot(0, lambda: QTimer.singleShot(
+                    0, self._canopy_go))
         if key == "glazing" and "kind" in changes:
             # a card: that kind's sizes — for the next one placed AND for
             # the selected ones (his test, 2026-10-15: only its kind changed)
@@ -7979,6 +8701,30 @@ class ArchXQ:
                       if t.set and t.set.get("kind") == changes["kind"]), None)
             if t is not None and t.init:
                 changes = dict(t.init, **changes)
+        if key == "drapery" and changes.get("span") == "room" \
+                and self.tool_element() != key:
+            # «Every window in the room» on one up already: the same in
+            # each of them
+            sel_key, sel_ids = self._lib_picked()
+            if sel_key == key and sel_ids:
+                opts.update(changes)
+                self._drapery_everywhere(sel_ids[0])
+                return
+        if key == "drapery" and "kind" in changes \
+                and LB.single_window(changes["kind"]) \
+                and opts.get("span") in ("wall", "corner"):
+            opts["span"] = "window"         # (a blind: a window's)
+        if key == "drapery" and "opened" in changes:
+            changes = dict(changes, opens=None)     # (all of them alike)
+        if key == "drapery" and "kind" in changes and "top" not in changes:
+            # a curtain selected, another model: its rod, its track, where
+            # it hangs come with it (what was changed by hand stays)
+            sel_key, sel_ids = self._lib_picked()
+            was = self._lib_record(sel_ids[0]) \
+                if sel_key == "drapery" and sel_ids else None
+            if was is not None:
+                changes = dict(LB.drape_fittings(was, changes["kind"]),
+                               **changes)
         if key == "window" and "leaves" in changes:
             # another count of leaves: the usual roles for it again (each
             # leaf's own pick belongs to the count it was made for)
@@ -8184,7 +8930,19 @@ class ArchXQ:
                 new = []
                 for r in doc[part]:
                     if r["id"] in ids:
-                        if r.get("type") == "roof":   # its own slope rule
+                        if r.get("type") == "roof" and ((
+                                r.get("kind") == "canopy") != (given.get(
+                                    "kind", r.get("kind")) == "canopy")
+                                or (r.get("kind") != "canopy" and set(
+                                    given) & set(self.CANOPY_KEYS))):
+                            # (R4: a canopy never turns into a roof, nor a
+                            # roof into a canopy — the card: the next one)
+                            new.append(r)
+                            continue
+                        if r.get("type") == "roof" \
+                                and r.get("kind") == "canopy":
+                            r = self._canopy_changed(r, given, doc)
+                        elif r.get("type") == "roof":   # its own slope rule
                             rc = self._roof_kind_slope(given, r)
                             if rc.get("pauto") is False and r.get("pauto",
                                                                   True):
@@ -8248,10 +9006,14 @@ class ArchXQ:
                                              else f"{n} changed")
                              + " — Ctrl+Z undoes it", 4000)
         elif key == self._held_library() and self.tool_element() != key \
-                and ("profile" in changes or "obj" in changes):
+                and ("profile" in changes or "obj" in changes
+                     or key == "drapery" and "kind" in changes):
             # its tool put away, its library still there: a card takes it
             # out again, ready to draw with that one
-            QTimer.singleShot(0, self.start_profile if key == "profile"
+            if key == "drapery":
+                self._drapery_wanted = True
+            QTimer.singleShot(0, self._drapery_next if key == "drapery"
+                              else self.start_profile if key == "profile"
                               else self.start_copy)
         elif self.tool_element() != key and key in LB.CATALOG and changes:
             # nothing of it selected: it waits for the next one drawn (he
@@ -8368,8 +9130,16 @@ class ArchXQ:
             from .trim import DEFAULTS as _TRIM
             keys |= set(_TRIM)
         if key == "roof":
-            keys |= {"kind", "slopes", "pauto"}
+            keys |= {"kind", "slopes", "pauto", "prof", "rep", "pcov",
+                     "pend", "pbend"}
         changed = False
+        if key == "roof" and rec.get("kind") == "profile":
+            # a profile roof's own (R3): none on it, none on the card —
+            # never the last one's glass or arcs
+            for k in ("pcov", "pend", "pbend"):
+                if k not in rec and opts.get(k) is not None:
+                    opts[k] = None
+                    changed = True
         if key == "column":
             # its own outline goes with its section (the one a joint of
             # walls gave it stays that joint's: the next one is its box)
@@ -8384,6 +9154,14 @@ class ArchXQ:
                 S.column_pick(opts, copy.deepcopy(took))
                 changed = True
             keys -= {"shape", "w", "d"}
+        if key == "roof" and rec.get("kind") == "canopy":
+            # a CANOPY selected (R4): its own on the bar — never its slope
+            # as the next roof's
+            for k, v in self._canopy_opts(rec).items():
+                if opts.get(k) != v:
+                    opts[k] = v
+                    changed = True
+            keys = {"kind"}
         for rk, v in rec.items():
             ok = back.get(rk, rk)
             if rk in keys and ok in opts and opts[ok] != v \
@@ -8603,9 +9381,14 @@ class ArchXQ:
 
     def _wall_height(self, wall: dict) -> float:
         """How high a wall stands over its level's floor (to the slab
-        above, or its own height)."""
+        above, or its own height). The document as the tools read it
+        (``_reader``: again when it changes) — read whole here at every
+        step of an opening's grip, twice, ~50 ms each on his corporate
+        building (09/12/2026)."""
         from . import structure as S
-        info = S.levels_info(self.doc(), model.elevations).get(wall["level"])
+        read = getattr(self, "_grip_read", None)
+        doc = read() if read is not None else self.doc()
+        info = S.levels_info(doc, model.elevations).get(wall["level"])
         if info is None:
             return 3.0
         if wall.get("height", "level") == "level":
@@ -8776,12 +9559,14 @@ class ArchXQ:
     def _reader(self, make):
         """A tool's view of the document — ``make(doc)`` again whenever the
         scene changed, half a second old at most (a copy taken when the
-        tool came out kept what an undo had taken away)."""
+        tool came out kept what an undo had taken away). Our own previews
+        are no change (``compat.data_version``): a grip's drag read the
+        document again at every step (09/12/2026)."""
         import time
         box = {"v": object(), "t": 0.0, "val": None}
 
         def read():
-            v = getattr(self.viewport.scene, "version", None)
+            v = compat.data_version(self.viewport.scene)
             now = time.monotonic()
             if v is None or v != box["v"] or now - box["t"] > 0.5:
                 box.update(v=v, t=now, val=make(self._live(self.doc())))
@@ -8919,15 +9704,76 @@ class ArchXQ:
                 # radius» / «Arc» — PLANO_CURVAS F1, 13/11/2026)
                 if o["shape"] != "circle":
                     tool.curve_opts = lambda: self.slab_opts
+        elif element == "roof" and o.get("kind") == "canopy"                 and o["shape"] not in self.ROOF_ACTS:
+            # a CANOPY (R4 — rooftools, Pro): on a wall's face, from where
+            # it starts to where it ends — on the ground, a pergola
+            from . import rooftools as RT
+            tool = RT.CanopyTool(self._canopy_drawn, self._wall_cancelled,
+                                 z0, self._walls_reader(lv["id"]),
+                                 self._openings_reader(lv["id"]),
+                                 lambda: self.roof_opts)
+            every = self._walls_3d_reader()
+            tool.walls_3d = lambda: every()[0]
+            tool.level_id = lv["id"]
+            tool.axq_element = "roof"
+        elif element == "roof" and o["shape"] == "rwin":
+            # a ROOF WINDOW: clicked on a slope (R1 — rooftools, Pro)
+            from . import rooftools as RT
+            tool = RT.RoofWindowTool(self._roof_window_picked,
+                                     self._wall_cancelled,
+                                     lambda: self._roof_slopes(lv["id"]),
+                                     self._roof_window_size)
+            tool.axq_element = "roof"
+        elif element == "roof" and o["shape"] == "chim":
+            # a CHIMNEY: clicked on a slope (R5 lot 2 — rooftools, Pro)
+            from . import rooftools as RT
+            tool = RT.ChimneyTool(self._roof_chimney_picked,
+                                  self._wall_cancelled,
+                                  lambda: self._roof_slopes(lv["id"]),
+                                  self._chimney_opts)
+            tool.axq_element = "roof"
+        elif element == "roof" and o["shape"] == "dorm":
+            # a DORMER: clicked on a slope (R5 lot 3 — rooftools, Pro)
+            from . import rooftools as RT
+            tool = RT.DormerTool(self._roof_dormer_picked,
+                                 self._wall_cancelled,
+                                 lambda: self._roof_slopes(lv["id"]),
+                                 self._dormer_opts)
+            tool.axq_element = "roof"
+        elif element == "roof" and o["shape"] == "sol":
+            # SOLAR PANELS: clicked on a slope (R7 lot 1 — rooftools, Pro)
+            from . import rooftools as RT
+            tool = RT.SolarTool(self._roof_solar_picked,
+                                self._wall_cancelled,
+                                lambda: self._roof_slopes(lv["id"]),
+                                self._solar_opts)
+            tool.axq_element = "roof"
+        elif element == "roof" and o["shape"] == "drain":
+            # GUTTERS: a click on a roof, a gutter, a downpipe (R6 — Pro)
+            from . import rooftools as RT
+            tool = RT.GutterTool(self._roof_gutter_picked,
+                                 self._wall_cancelled,
+                                 lambda: self._roof_drains(lv["id"]),
+                                 lambda: self._roof_slopes(lv["id"]))
+            tool.axq_element = "roof"
         elif element == "roof":
-            cls = T.SLAB_TOOLS.get(o["shape"])
-            if cls is None:
-                return
             from . import structure as S
             # drawn at the walls' top, where the roof sits (seen over them)
             top = S.levels_info(doc, model.elevations)[lv["id"]]["under"]
-            tool = cls(self._roof_drawn, self._wall_cancelled, top)
-            tool.noun = "Roof"
+            if o["shape"] == "hole":
+                # an OPENING through a roof (R1): the slab's opening tools
+                drawn = o.get("hole_by", "rect")
+                tool = T.SLAB_TOOLS.get(drawn, T.SLAB_TOOLS["rect"])(
+                    self._roof_hole_drawn, self._wall_cancelled, top)
+                tool.noun = "Opening"
+                if drawn != "circle":
+                    tool.curve_opts = lambda: self.slab_opts
+            else:
+                cls = T.SLAB_TOOLS.get(o["shape"])
+                if cls is None:
+                    return
+                tool = cls(self._roof_drawn, self._wall_cancelled, top)
+                tool.noun = "Roof"
             tool.axq_element = "roof"            # its shape lit in its bar
         else:
             return
@@ -8958,6 +9804,30 @@ class ArchXQ:
                 "Opening on «{lv}»: draw it on a slab — touching another "
                 "opening it joins it, over the edge it notches the slab",
                 lv=lv["name"]), 6000)
+            return
+        if element == "roof" and o.get("kind") == "canopy"                 and o["shape"] not in self.ROOF_ACTS:
+            compat.flash(self.viewport, tr(
+                "Canopies on «{lv}»: click on a wall's face where it starts, "
+                "then where it ends — on the ground: a pergola",
+                lv=lv["name"]), 6000)
+            return
+        if element == "roof" and o["shape"] in self.ROOF_ACTS:
+            compat.flash(self.viewport, tr(
+                "Opening on «{lv}»: draw it over a roof — it goes straight "
+                "down through it, touching another opening it joins it",
+                lv=lv["name"]) if o["shape"] == "hole" else tr(
+                "Roof window: click on a slope of a roof of «{lv}» — it "
+                "lies in it, its size on the bar", lv=lv["name"])
+                if o["shape"] == "rwin" else tr(
+                "Chimney: click on a slope of a roof of «{lv}» — it goes up "
+                "through it, its top 60 cm over the roof near it",
+                lv=lv["name"]) if o["shape"] == "chim" else tr(
+                "Dormer: click on a slope of a roof of «{lv}» — its front "
+                "there, with the window chosen in the library",
+                lv=lv["name"]) if o["shape"] == "dorm" else tr(
+                "Gutters on «{lv}»: click on a roof — gutters along its "
+                "eaves, their downpipes Auto; on a gutter: a downpipe "
+                "there; on a downpipe: it goes", lv=lv["name"]), 6000)
             return
         compat.flash(self.viewport, f"{element.capitalize()}s on "
                      f"«{lv['name']}»", 3000)
@@ -10108,6 +10978,58 @@ class ArchXQ:
             "«{name}» adopted as it is — Ctrl+Z gives the group back",
             name=rec["name"]), 7000)
 
+    def unadopt_shape(self, el_id: str) -> None:
+        """Right-click › ArchXQ › Un-adopt (Sept's #36, 08/12/2026 — the
+        inverse of «Adopt as it is»): the piece a plain group of IngeTrazo's
+        again, named as it was, where it stands, its faces with the look and
+        the edges they show; the record goes (no more quantities, IFC,
+        level). ONE Ctrl+Z adopts it back."""
+        from core.group import Group
+        from core.history import Command
+        from . import materials
+        from . import shaped as SP
+        from . import structure as S
+        doc = self._live(self.doc())
+        rec = next((e for e in doc["structure"] if e["id"] == el_id
+                    and e.get("type") == "shaped"), None)
+        if rec is None:
+            return
+        info = S.levels_info(doc, model.elevations).get(rec["level"])
+        if not info:
+            return
+        scene = self.viewport.scene
+        old = [g for g in scene.groups if compat.kind_of(g) == "shaped"
+               and compat._rec(g).get("id") == el_id]
+        g = Group(compat.mesh_of(SP.faces(rec, info["z0"])),
+                  name=str(rec.get("name") or "Piece")[:60])
+        if old:
+            if isinstance(getattr(old[0], "material", None), dict):
+                g.material = dict(old[0].material)
+            g.layer = old[0].layer         # (its level's: shown with it)
+        materials.paint(scene, g, "shaped", el_id, doc)  # (a look he chose)
+
+        class _Unadopt(Command):
+            def do(self, scene) -> None:
+                scene.groups.append(g)
+
+            def undo(self, scene) -> None:
+                if g in scene.groups:
+                    scene.groups.remove(g)
+        cmd = _Unadopt()
+        history = self.viewport.history
+        self._adopting = True              # (nothing of ours moved)
+        try:
+            history.execute(cmd)
+        finally:
+            self._adopting = False
+        doc["structure"] = [e for e in doc["structure"] if e["id"] != el_id]
+        self._commit_all(doc)              # the piece's own group goes
+        compat.join_last_steps(history, cmd)
+        compat.select_ids(self.viewport, set())
+        compat.flash(self.viewport, tr(
+            "«{name}» is a plain group again — Ctrl+Z adopts it back",
+            name=g.name), 6000)
+
     def edit_panel(self, el: dict) -> None:
         """A «Pattern panel» (patternface.py, P3 D6): no window of its own
         — its pattern, its sizes and its thickness are on the right, in
@@ -10157,9 +11079,28 @@ class ArchXQ:
         self.struct_action("roof", "walls")
 
     def _roof_rec(self, corners) -> dict:
+        from . import roofglass as RG
         from . import structure as S
         o = self.roof_opts
-        return {"type": "roof", "kind": o["kind"],
+        # its covering (R2): glass with the library's glass settings
+        prof = {}
+        if o["kind"] == "profile":                  # R3: its section
+            from . import roofprofile as RPF
+            prof = {k: o[k] for k in ("prof", "rep", "pcov", "pend", "pbend")
+                    if k in o}
+        glass = {k: o[k] for k in RG.KEYS if k in o} \
+            if o.get("cover") == "glass" or (
+                prof and RPF.uses_glass(prof)) else {}
+        # its gutters and downpipes (R6): the library's — never another
+        # roof's downpipes placed by hand
+        drain = {k: o[k] for k in ("gtr", "gtw", "gtl", "dpa", "dpd")
+                 if k in o and not (k == "dpa" and o[k] == "hand")}
+        # its metal sheets (R3 lot 4): every slope, as the library's chip
+        metal = {"cover": "metal"} if o.get("cover") == "metal" and \
+            o["kind"] in ("gable", "hip", "shed", "butterfly",
+                          "mansard") else {}
+        return {**glass, **metal, **drain, **prof, "type": "roof",
+                "kind": o["kind"],
                 "corners": S.roof_corners(corners, o["kind"]),
                 "slope": o["slope"], "overhang": o["overhang"], "go": o["go"],
                 "t": o["t"], "ridge": o["ridge"],
@@ -10171,8 +11112,592 @@ class ArchXQ:
                 "layers": [dict(la) for la in o.get("layers") or []]
                 or None, "frame": o.get("frame")}
 
+    def _tower_rec(self, cx: float, cy: float, R: float,
+                   wall: dict | None = None) -> dict:
+        """A TOWER's roof over a round room (rooftower): the bar's form,
+        sides and finial when its Type is Tower — else a Cone, steep. On
+        its round wall's own top when that wall has a height of its own
+        (a tower over the house)."""
+        from . import rooftower as RT
+        o = self.roof_opts
+        mine = o["kind"] == RT.KIND
+        rec = self._roof_rec(RT.ring(cx, cy, R))
+        # (its layers and rafters, the market's, kept — radial: rooftower)
+        rec.pop("pattern", None)
+        if rec.get("cover") == "glass":          # (no glass tower)
+            from . import roofglass as RG
+            for k in tuple(RG.KEYS) + ("cover",):
+                rec.pop(k, None)
+        rec.update(kind=RT.KIND, corners=RT.ring(cx, cy, R),
+                   slope=o["slope"] if mine else RT.SLOPE,
+                   tform=o.get("tform", "cone") if mine else "cone",
+                   tsides=o.get("tsides", 0) if mine else 0,
+                   tip=o.get("tip", "ball") if mine else "ball",
+                   parapet=0.0)
+        if o.get("cover") == "metal":
+            rec["cover"] = "metal"
+        if wall is not None and rec.get("zmode") == "walls" and \
+                wall.get("height", "level") != "level":
+            try:
+                rec.update(zmode="own", zh=round(
+                    float(wall.get("base", 0.0) or 0.0)
+                    + float(wall["height"]), 4))
+            except (TypeError, ValueError):
+                pass
+        return rec
+
     def _roof_drawn(self, corners) -> None:
         self._struct_done([self._roof_rec(corners)])
+
+    def _canopy_go(self) -> None:
+        """A canopy's card picked: the canopy tool on (R4) — unless the
+        card went to canopies selected, or it is on already."""
+        o = self.roof_opts
+        if o.get("kind") != "canopy" or o.get("shape") in self.ROOF_ACTS:
+            return
+        from . import rooftools as RT
+        if isinstance(getattr(self.viewport, "active_tool", None),
+                      RT.CanopyTool):
+            return
+        sel_key, ids = self._lib_picked()
+        if sel_key == "roof" and ids and any(
+                r.get("kind") == "canopy" for r in self.doc()["structure"]
+                if r.get("id") in ids):
+            return
+        self.start_struct_tool("roof")
+
+    def _canopy_drawn(self, got: dict) -> None:
+        """A CANOPY drawn (R4 — rooftools.CanopyTool): on its wall's face,
+        or a pergola in the garden — the bar's covering, support, slope."""
+        from . import canopy as CN
+        o = self.roof_opts
+        rec = {"type": "roof", "kind": CN.KIND, "corners": got["corners"],
+               "cwall": got["cwall"], "zh": got["zh"], "zmode": "own",
+               "ccov": o.get("ccov", "slab"), "csup": o.get("csup"),
+               "slope": o.get("cslope", 2.0), "t": 0.12,
+               "cauto": o.get("czmode", "auto") != "own"}
+        rec.update(CN.clean(rec))
+        self._struct_done([rec])
+
+    @staticmethod
+    def _canopy_opts(rec: dict) -> dict:
+        """A canopy's record as the library's / the bar's fields (R4)."""
+        from . import canopy as CN
+        return {"ccov": rec.get("ccov", "slab"),
+                "csup": rec.get("csup", "cantilever"),
+                "cslope": float(rec.get("slope", 0.0)),
+                "cproj": round(CN.frame(rec)[4], 3),
+                "czmode": "auto" if rec.get("cauto") else "own",
+                "czh": float(rec.get("zh", CN.ZH))}
+
+    def _canopy_changed(self, r: dict, given: dict, doc: dict) -> dict:
+        """A selected CANOPY with the library's / the bar's change (R4):
+        its covering, support, slope, projection, height."""
+        from . import canopy as CN
+        r = dict(r)
+        if "ccov" in given and given["ccov"] != r.get("ccov"):
+            # another covering: its usual slope and support with it
+            d = CN.BY_COVER.get(given["ccov"], CN.BY_COVER["slab"])
+            if "cslope" not in given:
+                r["slope"] = d["slope"]
+            if "csup" not in given:
+                r["csup"] = d["csup"]
+        for k in ("ccov", "csup"):
+            if k in given:
+                r[k] = given[k]
+        if "cslope" in given:
+            r["slope"] = given["cslope"]
+        if "cproj" in given:
+            r["corners"] = CN.resized(r, float(given["cproj"]))
+        if "czh" in given or "czmode" in given:
+            o = self.roof_opts
+            r["cauto"] = o.get("czmode") != "own"
+            r["zh"] = CN.auto_of(r, doc) if r["cauto"]                 else float(o.get("czh", CN.ZH))
+        r.update(CN.clean(r))
+        return r
+
+    # ---- OPENINGS and ROOF WINDOWS in a roof (R1, 05/12/2026) ---------------
+    def _roof_built(self, doc: dict, r: dict) -> tuple:
+        """(its base, the walls' thickness under it) — as it is built."""
+        from . import structure as S
+        li = S.levels_info(doc, model.elevations).get(r["level"])
+        if li is None:
+            return None, 0.20
+        wall_t = max((float(w["t"]) for w in doc.get("walls") or []
+                      if w["level"] == r["level"]), default=0.20)
+        return S.roof_base(r, li), wall_t
+
+    def _roof_slopes(self, lid: str) -> list:
+        """[(roof id, its slopes)] of the roofs of level ``lid`` — for the
+        roof window's tool (read again when a roof changes)."""
+        import json
+        from . import roofplanes as RP
+        from . import structure as S
+        doc = self.doc()
+        roofs = [r for r in doc.get("structure") or []
+                 if r.get("type") == "roof" and r.get("level") == lid]
+        key = json.dumps(roofs, sort_keys=True, default=str) + str(
+            [lv.get("height") for lv in doc.get("levels") or []])
+        got = getattr(self, "_slopes_cache", None)
+        if got is not None and got[0] == key:
+            return got[1]
+        out = []
+        for r in roofs:
+            if S.why_not(r) is not None:
+                continue
+            base, wall_t = self._roof_built(doc, r)
+            if base is None:
+                continue
+            try:
+                out.append((r["id"], RP.roof_planes(r, base, wall_t)))
+            except Exception:  # noqa: BLE001 — a roof less to click on
+                continue
+        self._slopes_cache = (key, out)
+        return out
+
+    def _roof_window_size(self) -> tuple:
+        try:
+            w, ln = (float(v) for v in str(
+                self.roof_opts.get("wsize", "0.78x1.18")).split("x"))
+            return w, ln
+        except ValueError:
+            return 0.78, 1.18
+
+    def _roof_window_picked(self, roof_id: str, x: float, y: float) -> None:
+        """A click on a slope with «Roof window»: the window there, inside
+        its slope (moved in from an edge, silently) — one Ctrl+Z; refused,
+        with the reason, on a truss, on glass, over another window."""
+        from . import roofcut as RC
+        from . import roofplanes as RP
+        from . import structure as S
+        doc = self._live(self.doc())
+        r = next((e for e in doc.get("structure") or []
+                  if e.get("id") == roof_id and e.get("type") == "roof"),
+                 None)
+        if r is None:
+            return
+        base, wall_t = self._roof_built(doc, r)
+        if base is None:
+            return
+        planes = RP.roof_planes(r, base, wall_t)
+        w, ln = self._roof_window_size()
+        win, why = RC.fit_window(planes, {"x": x, "y": y, "w": w, "l": ln,
+                                          "fc": RC.WIN_DEFAULTS["fc"],
+                                          "gc": RC.WIN_DEFAULTS["gc"]})
+        if why is None:
+            pl = RC.plane_at(planes, win["x"], win["y"])
+            mine = RC.window_rect(pl, win).buffer(0.05)
+            for o in r.get("rwin") or []:
+                if RC.plane_at(planes, o["x"], o["y"]) is pl and \
+                        RC.window_rect(pl, o).intersects(mine):
+                    why = "It runs into another roof window — 5 cm apart " \
+                          "at least"
+                    break
+        if why is None:
+            why = RC.why_window(r, S._roof_faces(r, base, wall_t), planes,
+                                win)
+        if why:
+            compat.flash(self.viewport, tr(why), 7000)
+            return
+        new = dict(r, rwin=list(r.get("rwin") or []) + [win])
+        doc["structure"] = [new if e["id"] == r["id"] else e
+                            for e in doc["structure"]]
+        self._commit_all(doc)
+        compat.flash(self.viewport, tr(
+            "Roof window {w} × {l} in «{n}» — its sizes and colours in the "
+            "roof's window · Ctrl+Z takes it away",
+            w=round(w * 100), l=round(ln * 100), n=r["name"]), 6000)
+
+    # ---- CHIMNEYS (R5 lot 2, 07/12/2026 — roofchim.py) ---------------------
+    def _chimney_opts(self) -> dict:
+        """The bar's chimney: {"k", "w", "d", "cap"}."""
+        o = self.roof_opts
+        if o.get("chk") == "metal":
+            try:
+                w = float(o.get("chfs", "0.2"))
+            except ValueError:
+                w = 0.20
+            return {"k": "metal", "w": w, "d": w, "cap": "none"}
+        try:
+            w, d = (float(v) for v in str(o.get("chms", "0.6x0.6")).split(
+                "x"))
+        except ValueError:
+            w, d = 0.60, 0.60
+        return {"k": "masonry", "w": w, "d": d,
+                "cap": o.get("chcap", "slab")}
+
+    def _chimney_grips(self, doc: dict, r: dict) -> list:
+        """A grip on each chimney's top (R5 lot 2): drag it over the roof
+        — refused off its slopes, on a truss, against another one."""
+        from . import grips as G
+        from . import roofchim as CH
+        from . import roofplanes as RP
+        from . import structure as S
+        base, wall_t = self._roof_built(doc, r)
+        if base is None:
+            return []
+        try:
+            planes = RP.roof_planes(r, base, wall_t)
+        except Exception:  # noqa: BLE001 — none to drag
+            return []
+        li = S.levels_info(doc, model.elevations).get(r["level"]) or {}
+        out = []
+        for i, c in enumerate(r.get("chim") or []):
+            _zb, zt = CH.span(c, planes, base, li.get("z0"))
+            out.append(G.Grip(f"ch{i}", (c["x"], c["y"], zt),
+                              (1.0, 0.0, 0.0), 0.0, mode="point",
+                              tip="Move the chimney over the roof",
+                              extra={"planes": planes, "base": base,
+                                     "wall_t": wall_t}))
+        return out
+
+    def _roof_chimney_picked(self, roof_id: str, x: float,
+                             y: float) -> None:
+        """A click on a slope with «Chimney»: one there, its width along
+        the slope's eaves — one Ctrl+Z; refused, with the reason, on glass,
+        on a truss, against another chimney or roof window."""
+        from . import roofchim as CH
+        from . import roofplanes as RP
+        from . import structure as S
+        doc = self._live(self.doc())
+        r = next((e for e in doc.get("structure") or []
+                  if e.get("id") == roof_id and e.get("type") == "roof"),
+                 None)
+        if r is None:
+            return
+        base, wall_t = self._roof_built(doc, r)
+        if base is None:
+            return
+        planes = RP.roof_planes(r, base, wall_t)
+        c, why = CH.placed(planes, x, y, self._chimney_opts())
+        if why is None:
+            why = CH.why(r, S._roof_faces(r, base, wall_t), planes, c)
+        if why:
+            compat.flash(self.viewport, tr(why), 7000)
+            return
+        new = dict(r, chim=list(r.get("chim") or []) + [c])
+        doc["structure"] = [new if e["id"] == r["id"] else e
+                            for e in doc["structure"]]
+        self._commit_all(doc)
+        compat.flash(self.viewport, tr(
+            "Chimney {s} in «{n}» — its top, cap and foot in the roof's "
+            "window · Ctrl+Z takes it away", s=CH.label(c), n=r["name"]),
+            6000)
+
+    # ---- DORMERS (R5 lot 3, 07/12/2026 — roofdormer.py) --------------------
+    def _dormer_opts(self) -> dict:
+        """The bar's dormer: {"k", "w", "win"} — its window the one chosen
+        in the library's windows."""
+        o = self.roof_opts
+        try:
+            w = float(o.get("dmw", "1.6"))
+        except ValueError:
+            w = 1.60
+        return {"k": o.get("dmk", "gable"), "w": w,
+                "win": dict(self.op_opts.get("window") or {})}
+
+    def _dormer_grips(self, doc: dict, r: dict) -> list:
+        """A grip on each dormer's front, at its eaves (R5 lot 3): drag it
+        over the roof — refused off its slope, on a truss, against
+        another one, a chimney or a roof window."""
+        from . import grips as G
+        from . import roofdormer as DM
+        from . import roofplanes as RP
+        base, wall_t = self._roof_built(doc, r)
+        if base is None:
+            return []
+        try:
+            planes = RP.roof_planes(r, base, wall_t)
+        except Exception:  # noqa: BLE001 — none to drag
+            return []
+        out = []
+        for i, d in enumerate(r.get("dorm") or []):
+            fr = DM.frame(d, planes)
+            if fr is None:
+                continue
+            out.append(G.Grip(f"dm{i}", fr.F(0.0, 0.0, fr.P(0.0, 0.0)),
+                              (1.0, 0.0, 0.0), 0.0, mode="point",
+                              tip="Move the dormer over the roof",
+                              extra={"planes": planes, "base": base,
+                                     "wall_t": wall_t}))
+        return out
+
+    def _roof_dormer_picked(self, roof_id: str, x: float,
+                            y: float) -> None:
+        """A click on a slope with «Dormer»: one there, its front square to
+        the slope's eaves, the library's window in it — one Ctrl+Z. On a
+        dormer: it takes the bar's roof and width and the library's window.
+        Where it does not fit, or against another: slid as little as it
+        takes. Refused, with the reason, on glass, on a flat slope, on a
+        truss, where no room is near."""
+        from . import roofdormer as DM
+        from . import roofplanes as RP
+        from . import structure as S
+        doc = self._live(self.doc())
+        r = next((e for e in doc.get("structure") or []
+                  if e.get("id") == roof_id and e.get("type") == "roof"),
+                 None)
+        if r is None:
+            return
+        base, wall_t = self._roof_built(doc, r)
+        if base is None:
+            return
+        planes = RP.roof_planes(r, base, wall_t)
+        opts = self._dormer_opts()
+        ds = list(r.get("dorm") or [])
+        i = DM.at(r, planes, x, y)
+        if i is not None:
+            rest = dict(r, dorm=ds[:i] + ds[i + 1:])
+            # (a library window too big for it: a smaller one of its kind)
+            d, why = DM.redressed_fit(rest,
+                                      S._roof_faces(rest, base, wall_t),
+                                      planes, ds[i], opts, opts["win"])
+            if why:
+                compat.flash(self.viewport, tr(why), 7000)
+                return
+            ds[i] = d
+            said = tr("Dormer {s} cm in «{n}» — as the bar and the "
+                      "library say now · Ctrl+Z takes it back",
+                      s=DM.label(d), n=r["name"])
+        else:
+            # (where it does not fit, or against another: slid down its
+            # slope / along it as little as it takes; a library window too
+            # big for it: a smaller one of its kind — no word)
+            d, why = DM.placed_fit(r, S._roof_faces(r, base, wall_t),
+                                   planes, x, y, opts, opts["win"])
+            if why:
+                compat.flash(self.viewport, tr(why), 7000)
+                return
+            ds.append(d)
+            said = tr("Dormer {s} cm in «{n}» — its roof and front in the "
+                      "roof's window · Ctrl+Z takes it away",
+                      s=DM.label(d), n=r["name"])
+        new = dict(r, dorm=ds)
+        doc["structure"] = [new if e["id"] == r["id"] else e
+                            for e in doc["structure"]]
+        self._commit_all(doc)
+        compat.flash(self.viewport, said, 6000)
+
+    # ---- SOLAR PANELS (R7 lot 1, 08/12/2026 — roofsolar.py) ----------------
+    def _solar_opts(self) -> dict:
+        """The bar's solar panels: {"size", "orient", "mount"}."""
+        o = self.roof_opts
+        return {"size": o.get("sosz", "228x113"),
+                "orient": o.get("soor", "portrait"),
+                "mount": o.get("somt", "top"),
+                "face": o.get("sofc", "south")}
+
+    def _roof_solar_picked(self, roof_id: str, x: float, y: float) -> None:
+        """A click on a slope with «Solar»: it fills with the bar's panels
+        — one Ctrl+Z; a flat roof, with tilted rows looking the bar's way.
+        On a slope that has some: they take the bar's. Refused, with the
+        reason, on glass, where none fits."""
+        from . import roofplanes as RP
+        from . import roofsolar as SO
+        doc = self._live(self.doc())
+        r = next((e for e in doc.get("structure") or []
+                  if e.get("id") == roof_id and e.get("type") == "roof"),
+                 None)
+        if r is None:
+            return
+        base, wall_t = self._roof_built(doc, r)
+        if base is None:
+            return
+        planes = RP.roof_planes(r, base, wall_t)
+        opts = self._solar_opts()
+        ss = list(r.get("sol") or [])
+        i = SO.at(r, planes, x, y)
+        it = SO.placed(planes, x, y, opts) if i is None \
+            else SO.redressed(ss[i], opts, planes)
+        north = SO.north_of(doc)
+        why = SO.why(r, planes, it, north)
+        if why:
+            compat.flash(self.viewport, tr(why), 7000)
+            return
+        n = len(SO.layout(r, planes, it, None, north))
+        if i is None:
+            ss.append(it)
+            said = tr("{n} solar panels, {k} kWp, in «{r}» — their number "
+                      "and watts in the roof's window · Ctrl+Z takes them "
+                      "away", n=n, k=f"{SO.kwp(it, n):.2f}", r=r["name"])
+        else:
+            ss[i] = it
+            said = tr("{n} solar panels, {k} kWp, in «{r}» — as the bar "
+                      "says now · Ctrl+Z takes it back", n=n,
+                      k=f"{SO.kwp(it, n):.2f}", r=r["name"])
+        new = dict(r, sol=ss)
+        doc["structure"] = [new if e["id"] == r["id"] else e
+                            for e in doc["structure"]]
+        self._commit_all(doc)
+        compat.flash(self.viewport, said, 6000)
+
+    # ---- GUTTERS and DOWNPIPES (R6, 05/12/2026 — roofdrain.py) -------------
+    def _roof_drains(self, lid: str) -> list:
+        """[{"rid", "runs": [(run, z)], "pipes": [(plan point, 3D path)]}]
+        — the gutters and downpipes of level ``lid``'s roofs, as built,
+        for the Gutters tool (read again when a roof changes)."""
+        import json
+        from . import roofdrain as RD
+        from . import structure as S
+        doc = self.doc()
+        roofs = [r for r in doc.get("structure") or []
+                 if r.get("type") == "roof" and r.get("level") == lid]
+        key = json.dumps(roofs, sort_keys=True, default=str) + str(
+            [lv.get("height") for lv in doc.get("levels") or []]) + str(
+            doc.get("plot") is not None)
+        got = getattr(self, "_drains_cache", None)
+        if got is not None and got[0] == key:
+            return got[1]
+        out = []
+        for r in roofs:
+            if S.why_not(r) is not None or not RD.active(r):
+                continue
+            base, wall_t = self._roof_built(doc, r)
+            if base is None:
+                continue
+            try:
+                lay = RD.layout(r, base, wall_t)
+                foot = RD.foot_fn(doc, model.elevations, r["id"])
+            except Exception:  # noqa: BLE001 — a roof less to click on
+                continue
+            pipes = []
+            for q in lay["pipes"]:
+                rn = lay["runs"][q["run"]]
+                spots = [p["s"] for p in lay["pipes"]
+                         if p["run"] == q["run"]]
+                path = RD.pipe_path(r, rn, q, spots, foot)
+                if path:
+                    p, n = q["p"], q["n"]
+                    pipes.append((p, [(p[0] + o * n[0], p[1] + o * n[1], z)
+                                      for o, z in path]))
+            out.append({"rid": r["id"],
+                        "runs": [(rn, rn["ztop"][0]) for rn in lay["runs"]],
+                        "pipes": pipes})
+        self._drains_cache = (key, out)
+        return out
+
+    def _roof_gutter_picked(self, roof_id: str, action: str, x: float,
+                            y: float) -> None:
+        """The Gutters tool's click: «apply» (on a roof — gutters along its
+        eaves as the bar says, downpipes Auto), «add» (on a gutter — a
+        downpipe there) or «remove» (on a downpipe) — one Ctrl+Z."""
+        from . import roofdrain as RD
+        doc = self._live(self.doc())
+        r = next((e for e in doc.get("structure") or []
+                  if e.get("id") == roof_id and e.get("type") == "roof"),
+                 None)
+        if r is None:
+            return
+        base, wall_t = self._roof_built(doc, r)
+        if base is None:
+            return
+        o = self.roof_opts
+        new = dict(r)
+        eave = RD.drain_kind(r) == "eave"
+        if action == "apply":
+            if eave:
+                new.update(gtr=o.get("tgtr", "half"),
+                           gtw=float(o.get("tgtw", 0.15)))
+            if r.get("dpa") in (None, "none"):
+                new["dpa"] = "auto"
+            new["dpd"] = float(o.get("tdpd", 0.08))
+        else:
+            lay = RD.layout(r, base, wall_t)
+            pts = [[round(q["p"][0], 4), round(q["p"][1], 4)]
+                   for q in lay["pipes"]]
+            if action == "add":
+                pts.append([round(x, 4), round(y, 4)])
+            elif pts:
+                pts.remove(min(pts, key=lambda p: math.hypot(p[0] - x,
+                                                             p[1] - y)))
+            new.update(dpa="hand", dps=pts)
+        new.update(RD.clean(new))
+        n = len(RD.layout(new, base, wall_t)["pipes"]) \
+            if RD.active(new) else 0
+        doc["structure"] = [new if e["id"] == r["id"] else e
+                            for e in doc["structure"]]
+        self._commit_all(doc)
+        if action == "apply":
+            msg = tr("Gutters on «{n}»: {g} {w} cm, {k} downpipes — a click "
+                     "on a gutter: a downpipe there; on a downpipe: it goes "
+                     "· Ctrl+Z", n=r["name"],
+                     g=tr("Half-round") if new.get("gtr") == "half"
+                     else tr("Box"),
+                     w=f"{round(RD.width(new) * 100, 1):g}", k=n) \
+                if eave else tr(
+                "Downpipes on «{n}»: {k} — a click on another place along "
+                "it: one more; on a downpipe: it goes · Ctrl+Z",
+                n=r["name"], k=n)
+        else:
+            msg = tr("Downpipes on «{n}»: {k} now, by hand — «Auto» again "
+                     "in its library · Ctrl+Z", n=r["name"], k=n)
+        compat.flash(self.viewport, msg, 6000)
+
+    def _roof_hole_drawn(self, corners, curves=None) -> None:
+        """An opening drawn with the roof bar's «Opening»: straight down
+        through the roof it falls on (a selected one first) — joined to
+        one it touches; refused, with the reason, on trusses or glass."""
+        from shapely.geometry import Polygon
+        from shapely.ops import unary_union
+        from . import curved as CV
+        from . import roofcut as RC
+        from . import roofplanes as RP
+        from . import structure as S
+        _i, lv, _z0 = self._work_level()
+        doc = self._live(self.doc())
+        if curves:
+            corners = CV.expand([list(p) for p in corners], curves)
+        try:
+            hole = Polygon(corners)
+            hole = hole if hole.is_valid else hole.buffer(0)
+        except Exception:  # noqa: BLE001
+            return
+        key, ids = self._lib_picked()
+        picked = set(ids) if key == "roof" else set()
+        best = []
+        for r in self._level_struct(doc, lv["id"], "roof"):
+            base, wall_t = self._roof_built(doc, r)
+            if base is None or S.why_not(r) is not None:
+                continue
+            try:
+                cover = unary_union([p.poly for p in
+                                     RP.roof_planes(r, base, wall_t)])
+                took = cover.intersection(hole).area
+            except Exception:  # noqa: BLE001
+                continue
+            if took > 1e-6:
+                best.append((r["id"] not in picked, -took, r, base, wall_t))
+        if not best:
+            compat.flash(self.viewport, tr("Draw the opening over a roof of "
+                                           "this level") + " — "
+                         + tr("draw it again"), 8000)
+            return
+        best.sort(key=lambda t: t[:2])
+        _p, _t, r, base, wall_t = best[0]
+        why = RC.why_hole(r, S._roof_faces(r, base, wall_t), corners)
+        if why:
+            compat.flash(self.viewport, tr(why) + " — " + tr("draw it again"),
+                         8000)
+            return
+        old = [Polygon(h) for h in r.get("holes") or []]
+        joined = bool(old) and any(p.intersects(hole) for p in old)
+        u = unary_union([p if p.is_valid else p.buffer(0) for p in old]
+                        + [hole])
+        holes = [[[round(x, 4), round(y, 4)]
+                  for x, y in list(g.exterior.coords)[:-1]]
+                 for g in RC._polys(u)]
+        o = self.roof_opts
+        new = dict(r, holes=holes, hfill=o.get("hfill", "flat"),
+                   hcurb=float(o.get("hcurb", 0.15)))
+        new.setdefault("hfc", RC.DEFAULTS["hfc"])
+        new.setdefault("hgc", RC.DEFAULTS["hgc"])
+        doc["structure"] = [new if e["id"] == r["id"] else e
+                            for e in doc["structure"]]
+        self._commit_all(doc)
+        compat.flash(self.viewport, tr("Opening in «{n}»", n=r["name"])
+                     + (f" ({tr('joined to the one beside it')})"
+                        if joined else "")
+                     + " — " + tr("Ctrl+Z closes it"), 6000)
 
     def _slab_hole_drawn(self, corners, curves=None) -> None:
         """An opening drawn: cut out of a slab of this level, FREELY
@@ -10299,7 +11824,8 @@ class ArchXQ:
         self._last_made = {m["id"] for m in made}
         n = len(made)
         if not quiet:
-            kinds = sorted({S.LABEL[m["type"]].lower() for m in made})
+            kinds = sorted({("canopy" if m.get("kind") == "canopy" else
+                             S.LABEL[m["type"]].lower()) for m in made})
             compat.flash(self.viewport, f"{n} {' / '.join(kinds)}"
                          f"{'s' if n > 1 else ''} on «{lv['name']}» — "
                          "Ctrl+Z undoes " + ("them" if n > 1 else "it")
@@ -10566,6 +12092,40 @@ class ArchXQ:
         return out
 
     @staticmethod
+    def _loop_own_top(loop, walls: list, level_h: float):
+        """The top (over the level's floor) of the walls round ``loop`` when
+        they ALL have their own height, the same one, other than the
+        level's — None otherwise (a roof «Over the walls» then rests on the
+        level's wall tops, as before)."""
+        from shapely.geometry import LineString, Polygon
+        try:
+            ring = Polygon(loop).exterior
+        except Exception:  # noqa: BLE001
+            return None
+        tops = []
+        for w in walls:
+            try:
+                a, b = tuple(w["a"])[:2], tuple(w["b"])[:2]
+                near = ring.buffer(float(w.get("t", 0.2)) + 0.05)
+                seg = LineString([a, b])
+            except Exception:  # noqa: BLE001
+                continue
+            if seg.length < 1e-6 or not near.contains(seg):
+                continue                  # (not one of its walls)
+            if w.get("kind", "line") != "line" or w.get("top") \
+                    or w.get("profile") or w.get("cw") \
+                    or w.get("height", "level") == "level":
+                return None     # (an arc, a sloped top, a level-high wall)
+            try:
+                tops.append(float(w["height"]))    # (its top over the floor)
+            except (TypeError, ValueError, KeyError):
+                return None
+        if not tops or max(tops) - min(tops) > 0.01 \
+                or abs(tops[0] - level_h) < 0.01:
+            return None
+        return round(tops[0], 4)
+
+    @staticmethod
     def _beam_on_footings(rec: dict, z0: float, feet: list) -> dict:
         """A beam whose two ends are ON footings of its level (``feet``:
         _footing_tops) sits on them: its height its own, its underside on
@@ -10598,9 +12158,29 @@ class ArchXQ:
             return []
         i = ids.index(lid)
         near = set(ids[max(0, i - 1):i]) | set(ids[i + 1:i + 2])
-        out = [tuple(round(v, 4) for v in S.column_centre(e))
-               for e in doc.get("structure") or []
-               if e.get("type") == "column" and e.get("level") in near]
+        out = []
+        for e in doc.get("structure") or []:
+            if e.get("type") != "column" or e.get("level") not in near:
+                continue
+            out.append(tuple(round(v, 4) for v in S.column_centre(e)))
+            # …and, for one column, its TRUE corners and sides' middles
+            # (support #128, 03/12/2026: a 450 × 450 column drawn «Lower
+            # right» on the corner of the one below came off it — the
+            # host's «Endpoint» is the drawn body's corner, 1 mm in and
+            # 1 cm lower, or another edge near it; the exact point wins)
+            if row or e.get("shape") == "round":
+                continue
+            try:
+                loop = S.column_outline(e, 0.0)
+            except (KeyError, TypeError, ValueError):
+                continue
+            n = len(loop)
+            for k in range(n):
+                a, b = loop[k], loop[(k + 1) % n]
+                out.append((round(a[0], 4), round(a[1], 4)))
+                if n == 4:
+                    out.append((round((a[0] + b[0]) / 2, 4),
+                                round((a[1] + b[1]) / 2, 4)))
         if row:
             out += [(float(p[0]), float(p[1]))
                     for r in doc.get("colrows") or []
@@ -10750,8 +12330,45 @@ class ArchXQ:
                         o["sw"], self._pits(doc))]
             why = "no rows of columns yet (2 or more in line)"
         elif (element, shape) == ("roof", "walls"):
-            recs = [self._roof_rec(loop) for loop in S.inside_walls_all(walls)]
-            why = "no walls yet"
+            # a ROUND wall standing out of the rest — a tower — gets a
+            # tower's roof (cone, bell or dome — rooftower, 09/12/2026),
+            # and so does a round outline made of arcs: before, a square
+            from . import rooftower as RT
+            towers, rest = RT.split(walls)
+            recs = [self._tower_rec(cx, cy, R, w) for cx, cy, R, w in towers]
+            loops = S.inside_walls_all(rest) if rest else []
+            for loop in loops:
+                got = RT.is_round(loop)
+                if got and RT.inside_another(loop, loops):
+                    continue             # (a round room under the house's)
+                if got:
+                    recs.append(self._tower_rec(*got))
+                    continue
+                rec = self._roof_rec(loop)
+                # walls of their OWN height round it (a 2.6 m garage on a
+                # 3 m level): the roof on THEIR top, not the level's — the
+                # gap and the short gables gone (found on the How-To 09
+                # video, 12/12/2026)
+                top = self._loop_own_top(loop, rest,
+                                         float(lv.get("height", 3.0)))
+                if top is not None and rec.get("zmode") == "walls":
+                    rec["wtop"] = top
+                recs.append(rec)
+            # …and every space the BEAMS close, alone or with the house's
+            # walls — a porch, a veranda (roofbeams — his ask, 09/12/2026):
+            # to the beams' outer faces, on their top
+            from . import roofbeams as RB
+            for part in RB.loops(walls, self._level_struct(doc, lv["id"],
+                                                           "beam"),
+                                 float(lv.get("height", 3.0))):
+                rec = self._roof_rec(part["corners"])
+                if rec.get("zmode") != "own":
+                    rec.update(zmode=RB.MODE, zb=part["zb"], bw=part["bw"],
+                               gend="open")
+                    if part["ow"]:
+                        rec["ow"] = part["ow"]
+                recs.append(rec)
+            why = "no walls nor beams yet"
         if not recs:
             self._nothing_under(element, why, lv["name"])
             return
@@ -10782,8 +12399,8 @@ class ArchXQ:
         "footing": "Or draw the footing yourself, no walls needed: the "
                    "icon «Strip footing» (point by point), «Pad» (a click "
                    "each) or «Footings along a path».",
-        "roof": "Draw the walls first, or draw the roof's outline "
-                "(Rectangle / Point by point).",
+        "roof": "Draw the walls first — or the beams of a porch — or "
+                "draw the roof's outline (Rectangle / Point by point).",
     }
 
     def _nothing_under(self, element: str, why: str, level: str) -> None:
@@ -10875,6 +12492,7 @@ class ArchXQ:
                       "ColumnTool": "column", "ColumnDrawTool": "column",
                       "GuardTool": "guard", "GuardPickTool": "guard_pick",
                       "GlazingTool": "glazing", "VoidPickTool": "glazing",
+                      "DrapeTool": "drapery",
                       "StreetTool": "street", "PlotSideTool": "street",
                       "PavePathTool": "paving", "PaveAroundTool": "paving",
                       "PaveRectTool": "paving",
@@ -10919,11 +12537,29 @@ class ArchXQ:
         ring = getattr(self, "radial", None)
         if ring is not None and ring.isVisible():
             return "radial"
-        if self._grips.drag is not None or self.grip_targets():
+        if self._grips.drag is not None or self._has_grips():
             return "grips"
         if self.side_view is not None or (self.plan_on and self.xray):
             return "views"
         return None
+
+    def _has_grips(self) -> bool:
+        """Has the selection grips? — for the quick-help card, which asks
+        every 300 ms: answered again only when the scene (a click, an edit,
+        an undo: its ``version``) or what picks the grips moved. It read the
+        document each time, ~6 ms three times a second while an element sat
+        selected on his corporate building (tempo real 18/12/2026)."""
+        from . import prefs
+        sc = self.viewport.scene
+        key = (id(sc), getattr(sc, "version", None), self.active,
+               self._selecting(), prefs.get("grips"), self._sec_picked,
+               self._void_picked, self.plan_on, self.current)
+        got = self.__dict__.get("_has_grips_memo")
+        if got is not None and got[0] == key:
+            return got[1]
+        has = bool(self.grip_targets())
+        self._has_grips_memo = (key, has)
+        return has
 
     def wall_tool_out(self) -> bool:
         return self.tool_element() == "wall"
@@ -11105,7 +12741,7 @@ class ArchXQ:
 
     #: the elements nothing else is built from: changed alone, only their
     #: own groups are rebuilt (compat.commit_some)
-    LONE = ("guard", "glazing")
+    LONE = ("guard", "glazing", "drapery")
 
     def _lone_changes(self, old: dict, new: dict):
         """The ids of the low walls / glass grids that differ between two
@@ -11126,6 +12762,12 @@ class ArchXQ:
                 if e is not None and e.get("type") not in self.LONE:
                     return None
         # a glass grid's own Opening is in «openings» (equal here): fine
+        if any(e is not None and e.get("type") == "drapery"
+               for i in diff for e in (a.get(i), b.get(i))):
+            from . import interior
+            gone = [a[i] for i in diff if i not in b]   # (a blind deleted)
+            diff |= interior.followers(dict(new, structure=list(
+                b.values()) + gone), diff) & set(b)
         return diff
 
     def _commit_all(self, doc: dict) -> None:
@@ -11134,6 +12776,9 @@ class ArchXQ:
         are made / followed first (autoslabs)."""
         from . import autoslabs, fitwalls
         before = self.doc()
+        if any(e.get("type") == "drapery" for e in doc.get("structure") or []):
+            from . import interior
+            doc = interior.tidy(doc)         # its opening deleted: it goes too
         if self._touches_locked(before, doc):
             self.locked_note()
             return
@@ -11197,6 +12842,27 @@ class ArchXQ:
                 for w in doc["walls"]])
         doc = self._with_profiles(doc)
         doc = self._with_patterns(doc)
+        try:
+            # a roof ON BEAMS takes their top NOW (beams raised, a wall
+            # drawn against it): else built where it was until read again
+            from . import roofbeams as _RB
+            if any(_RB.on_beams(e) for e in doc.get("structure") or ()):
+                doc = dict(doc, structure=[
+                    dict(e) if _RB.on_beams(e) else e
+                    for e in doc["structure"]])
+                _RB.settle(doc)
+        except Exception:  # noqa: BLE001 — never block a commit
+            compat.log_error("roofbeams.settle")
+        try:
+            # …and the roofs round a TOWER cut at its wall NOW (rooftower)
+            from . import rooftower as _RT
+            if any(_RT.is_tower(e) for e in doc.get("structure") or ()):
+                doc = dict(doc, structure=[
+                    dict(e) if e.get("type") == "roof" else e
+                    for e in doc["structure"]])
+                _RT.settle(doc)
+        except Exception:  # noqa: BLE001 — never block a commit
+            compat.log_error("rooftower.settle")
         # slabs / roofs made over the walls follow them (0.13.1)
         try:
             doc, _n = fitwalls.sync(before, doc)
@@ -11221,16 +12887,58 @@ class ArchXQ:
             # is built from them) computed again — a beam's Apply took 2.9 s
             # on his corporate building, all of it built for one beam (his
             # test, 18/11/2026; fastcommit.py)
+            part = ctx = None
             try:
                 from . import fastcommit
                 part = fastcommit.struct_only(before, doc)
                 if part is None:
                     # only walls' patterns: their levels' walls (29/11)
                     part = fastcommit.pattern_only(before, doc)
+                if part is None:
+                    # only doors / windows: their walls and the walls
+                    # touching them, the next ring read for the joints
+                    # (tempo real item 2, 10/12) — else their levels' walls
+                    # and what reads them (a window's grip let go took
+                    # ~4.6 s on his corporate building, 09/12)
+                    part = fastcommit.openings_only(before, doc)
+                    if part is not None:
+                        near = fastcommit.openings_near(
+                            before, doc, compat.wall_boxes(self.viewport))
+                        if near is not None:
+                            part, ctx = near
+                if part is None:
+                    # only walls: they, the walls touching them, their
+                    # level's other elements (tempo real item 3, 11/12)
+                    near = fastcommit.walls_near(
+                        before, doc, compat.wall_boxes(self.viewport),
+                        compat.element_boxes(self.viewport))
+                    if near is not None:
+                        part, ctx = near
+                if part is None:
+                    # only roofs: they and what stands round them (the
+                    # walls under them, the roofs whose downpipes land on
+                    # them, what stands on them) — a roof's grip let go
+                    # rebuilt all 46 roofs of his roofs file (tempo real,
+                    # the roofs, 11/12/2026)
+                    near = fastcommit.roofs_near(
+                        before, doc, compat.wall_boxes(self.viewport),
+                        compat.element_boxes(self.viewport))
+                    if near is not None:
+                        part, ctx = near
+                if part is None:
+                    # walls moved, deleted or copied with the host's tools,
+                    # the slab / roof over them following: their levels
+                    # whole — a wall moved or deleted took ~5 s on his
+                    # corporate building, all of it (tempo real 18/12/2026)
+                    near = fastcommit.walls_level(
+                        before, doc, compat.element_boxes(self.viewport))
+                    if near is not None:
+                        part, ctx = near
             except Exception:  # noqa: BLE001 — unsure: all of it, as ever
-                part = None
+                part = ctx = None
             compat.commit_build(self.viewport, self.app.key, doc,
-                                model.elevations, compat.level_layer, part)
+                                model.elevations, compat.level_layer, part,
+                                ctx)
             self._ground_follows(deep_was, around_was)
         self._reveal_new(before, asked)  # drawn with its chip off: back on
         self._apply_parts()              # «Show», and what hides in walls
@@ -11423,6 +13131,8 @@ class ArchXQ:
         (Esc, Select), and its tool lit on top, until another tool or a phase
         is picked (his call, 06/11): it has no element of its own to fall back
         to, and the outliner took its place."""
+        if self._interior:
+            return self._interior
         if self.element == "patterns":
             return "pattern"
         return self.HELD_LIBRARY.get(self.method) \
@@ -11656,7 +13366,7 @@ class ArchXQ:
                                          "footing", "roof", "ramp", "stair",
                                          "guard", "glazing", "street",
                                          "profile", "copy", "shaped",
-                                         "panel"):
+                                         "panel", "drapery"):
             return None
         rec = (getattr(group, "ext", None) or {}).get(compat.EXT_KEY) or {}
         # a room's floor on a layered slab: its own window (its material)
@@ -12059,6 +13769,9 @@ class ArchXQ:
         if el["type"] == "glazing":          # its own window (glazing.py)
             self.edit_glazing(el)
             return
+        if el["type"] == "drapery":          # its own window (interiorui.py)
+            self.edit_drapery(el)
+            return
         if el["type"] == "street":           # its own window (streets.py)
             self.edit_street(el)
             return
@@ -12074,6 +13787,9 @@ class ArchXQ:
         if el["type"] == "panel":            # a «Pattern panel» (P3 D6)
             self.edit_panel(el)
             return
+        if el["type"] == "roof" and el.get("kind") == "canopy":
+            self.edit_canopy(el)             # its own window (R4, Pro)
+            return
         picks = self._select_picks(el_id)
         from . import colrows
         row = colrows.of_column(doc, el)
@@ -12085,10 +13801,21 @@ class ArchXQ:
                        align_now=colrows.align_of(
                            row["path"], row.get("closed"),
                            colrows.geo(row, ro), self._pits(doc)))
+        roofed = False
+        if el["type"] == "column":
+            # a roof of its level over it: «Stands on» offered (R5)
+            from . import model as _M
+            from . import structure as _S
+            try:
+                info = _S.levels_info(doc, _M.elevations)
+                roofed = _S.column_on_roof(
+                    doc, info, el["level"], dict(el, on="roof")) is not None
+            except Exception:  # noqa: BLE001 — not offered
+                roofed = False
         dlg = ElementDialog(el, lv, self.window,
                             picks=[text for text, _ids in picks],
                             types=self.doc().get("slab_types") or [],
-                            row=row)
+                            row=row, roofed=roofed)
         self._mat_tab(dlg, el["type"], el_id)
         self._layer_eyes(dlg, el_id)
         if tab == "shape" and getattr(dlg, "sshape_tab", None) is not None:
@@ -12372,6 +14099,8 @@ class ArchXQ:
             self.start_glazing()
         elif key == "block":
             self.start_block()
+        elif key == "interior":
+            self.start_interior()
         elif key == "surroundings":
             # the one used last (Street or Paving — the library's chips)
             if getattr(self, "_surr_last", "street") == "paving":
@@ -13463,6 +15192,23 @@ class ArchXQ:
             "{n} copies, each a group of its own — Ctrl+Z undoes it",
             n=len(new)), 6000)
 
+    def _your_types_of(self, key: str = "wall") -> list:
+        """The library's «Your types» cards of ``key`` (0.15.0); one with
+        layers hidden in the 3D gets «_hidden» (its card says so). The
+        document read ONCE — it was read again for every type (12 reads,
+        ~80 ms, twice per click on his corporate building; tempo real
+        18/12/2026)."""
+        if key == "profile":
+            return self._profile_types()
+        if key == "roof":
+            return self._roof_profiles()
+        if key == "pattern":
+            return self._pattern_types()
+        d = self.doc()
+        hidden = d.get("hidden_layers") or {}
+        return [dict(t, _hidden=True) if t.get("id") in hidden else t
+                for t in d.get(f"{key}_types") or []]
+
     # ---- YOUR profiles (D6): made from a face, kept in his library -------------------------
     def _profile_types(self) -> list:
         """YOUR profiles: the library's (every project) and this project's
@@ -13473,6 +15219,60 @@ class ArchXQ:
                      if t["id"] not in ids]
         PF.add(out)
         return out
+
+    def _roof_profiles(self) -> list:
+        """YOUR roof profiles (R3 lot 2): the library's, every project."""
+        from . import roofuser as RU
+        return RU.lib_load()
+
+    def _roof_type_act(self, act: str, tid: str | None = None) -> None:
+        """Your roof profiles: «Add» (the selected profile roof's section
+        kept, named), «Edit…» (its name) and the card's trash."""
+        from PySide6.QtWidgets import QInputDialog, QMessageBox
+        from . import roofuser as RU
+        if act == "new":
+            sel_key, ids = self._lib_picked()
+            doc = self.doc()
+            r = next((x for x in doc.get("structure") or []
+                      if sel_key == "roof" and x["id"] in ids
+                      and x.get("kind") == "profile"), None)
+            if r is None:
+                compat.flash(self.viewport, tr(
+                    "Select a profile roof first — its section is what "
+                    "is kept"), 6000)
+                return
+            name, ok = QInputDialog.getText(
+                self.window, tr("Save as roof profile"),
+                tr("The profile's name:"), text=r.get("name", ""))
+            if not ok or not (name or "").strip():
+                return
+            t = RU.add(name.strip(), r)
+            self.roof_opts["rprof"] = t["id"]
+            compat.flash(self.viewport, tr(
+                "«{n}» is in your library: the roofs' «Your types»",
+                n=t["name"]), 5000)
+            return
+        tid = tid or self.roof_opts.get("rprof")
+        t = RU.get(tid) if tid else None
+        if t is None:
+            return
+        if act == "edit":
+            name, ok = QInputDialog.getText(
+                self.window, tr("Roof profile"), tr("The profile's name:"),
+                text=t["name"])
+            if ok and (name or "").strip():
+                RU.renamed(tid, name.strip())
+            return
+        if act == "delete":
+            if QMessageBox.question(
+                    self.window, tr("Delete?"),
+                    tr("Delete the roof profile «{t}» from your library? "
+                       "The roofs made with it stay as they are.",
+                       t=t["name"])) != QMessageBox.Yes:
+                return
+            RU.deleted(tid)
+            if self.roof_opts.get("rprof") == tid:
+                self.roof_opts["rprof"] = None
 
     def _pattern_types(self) -> list:
         """HIS patterns (P2, 29/11/2026): the library's and the project's."""
@@ -13889,6 +15689,199 @@ class ArchXQ:
         self.apply_element(new)
         self._again(dlg, lambda: self.edit_element(el["id"]))
 
+    # ---- INTERIOR (interior.py, interiorui.py — Pro) -----------------------------------
+    @_project_first
+    def start_interior(self) -> None:
+        """«Interior»: its TOOLS on the right, a card each (curtains; the
+        ceilings and the walls later) — never a model here: a card opens
+        its own library."""
+        if self._pro_only("interior"):
+            return
+        self.hub.close_sub()
+        if compat.ours(getattr(self.viewport, "active_tool", None)):
+            compat.back_to_select(self.viewport)
+        compat.select_ids(self.viewport, set())
+        self._interior = "interior"
+        self.method = None
+        self.refresh()
+        self._library_now()
+
+    def _library_now(self) -> None:
+        """The strip, at once — whatever was clicked on it just now."""
+        self._lib_from_strip = 0.0
+        self.__dict__.pop("_lib_fresh", None)
+        self._library_show()
+
+    def _interior_open(self, tool: str) -> None:
+        """A tool's card: its library, every model in the window — one
+        picked, its tool is out; closed without: back to the cards."""
+        self._interior = tool
+        self._library_now()
+        self.props.library.open_all()
+        if self.tool_element() != tool and not self._drapery_wanted:
+            self._interior = "interior"
+            self._library_now()
+
+    #: a model was just picked: its tool comes out next
+    _drapery_wanted = False
+
+    def _drapery_next(self) -> None:
+        self._drapery_wanted = False
+        self.start_drapery()
+
+    @_project_first
+    def start_drapery(self) -> None:
+        """Curtains and blinds: a click on a window puts up the model
+        picked on the right. The tool stays out (Esc = done)."""
+        if self._pro_only("drapery"):
+            return
+        from . import interior as IN
+        from . import interiorui as IU
+        from . import structure as S
+        self.hub.close_sub()
+        self._interior = "drapery"
+        self._sel_at_phase = set(self._lib_picked()[1])   # the tool wins
+        _i, lv, z0 = self._work_level()
+        lid = lv["id"]
+        o = self.drapery_opts
+        tool = IU.DrapeTool(self._drapery_put, self._wall_cancelled, z0,
+                            lambda: {"t": 0.05, "align": "centre"},
+                            self._reader(lambda d: [
+                                w for w in d["walls"] if w["level"] == lid]))
+
+        def hosts(d):
+            ws = {w["id"]: w for w in d["walls"] if w["level"] == lid
+                  and w.get("kind", "line") == "line"}
+            return [(op, ws[op["wall"]]) for op in d["openings"]
+                    if op["wall"] in ws and op.get("op") != "garage"]
+        tool.voids = self._reader(hosts)
+        read = self._reader(lambda d: (d, S.levels_info(d, model.elevations),
+                                       {}))
+
+        def frame(target, want):
+            d, info, kept = read()
+            # (along a wall: the same every half metre)
+            key = (*target[:2], int(target[2] * 2) if target[0] == "wall"
+                   else 0, want > 0, repr(sorted(o.items())))
+            if target[0] == "curtain" or key not in kept:
+                kept[key] = [q for r in IN.asked(d, o, target, want, info)
+                             for q in IN.outline(r, d, info)]
+            return kept[key]
+        tool.frame_of = frame
+
+        def up(d):
+            info = S.levels_info(d, model.elevations)
+            ops = {op["id"]: op for op in d["openings"]}
+            out = []
+            for e in d["structure"]:
+                if e.get("type") == "drapery" and e["level"] == lid:
+                    op = None if e.get("wall") else ops.get(e.get("op"))
+                    out += [(op, e["id"], q) for q in IN.quads(e, d, info)]
+            return out
+        tool.wall_faces = self._reader(lambda d: IN.wall_faces(
+            d, lid, S.levels_info(d, model.elevations)))
+        tool.curtains = self._reader(up)
+        tool.level_id = lid
+        every = self._walls_3d_reader()
+        tool.walls_3d = lambda: every()[0]
+        self._activate(tool)
+        compat.flash(self.viewport, tr("Curtains — click a window or a door"),
+                     6000)
+
+    def _drapery_put(self, target: tuple, want: float) -> None:
+        """What a click hangs there (``interior.asked``): on the opening,
+        along the wall, in every window of the room. One Ctrl+Z."""
+        from . import interior as IN
+        from . import structure as S
+        doc = self._live(self.doc())
+        info = S.levels_info(doc, model.elevations)
+        recs = IN.asked(doc, self.drapery_opts, target, want, info)
+        if not recs:
+            compat.flash(self.viewport, tr(
+                "No window in this room") if self.drapery_opts.get("span")
+                == "room" else tr(
+                "Curtains: click a window, a door or an opening"), 4000)
+            return
+        self._drapery_hang(doc, recs, info,
+                           self.drapery_opts.get("span") == "room")
+
+    def _drapery_hang(self, doc: dict, recs: list, info: dict,
+                      every: bool) -> None:
+        from . import interior as IN
+        had = {e["id"]: e for e in doc["structure"]}
+        doc, fresh, there = IN.put(doc, recs, info, every)
+        made = model.new_elements(doc["structure"], fresh)
+        doc["structure"] = doc["structure"] + made
+        new = made[0] if made else next(
+            (e for e in doc["structure"] if e["id"] in had
+             and e is not had[e["id"]]), None)
+        self._commit_all(doc)
+        if len(recs) > 1 or new is None:
+            text = tr("{n} windows dressed — Ctrl+Z undoes it", n=len(recs))
+        elif made:
+            text = tr("«{name}» up — click the next window, Esc ends it",
+                      name=new["name"])
+        else:
+            text = tr("«{name}» changed — Ctrl+Z undoes it",
+                      name=new["name"])
+        compat.flash(self.viewport, text, 5000)
+
+    def _drapery_everywhere(self, eid: str) -> None:
+        """One up already → the same in every window of its room."""
+        from . import interior as IN
+        from . import structure as S
+        doc = self._live(self.doc())
+        info = S.levels_info(doc, model.elevations)
+        e = next((x for x in doc["structure"] if x["id"] == eid), None)
+        if e is None:
+            return
+        opts = {k: v for k, v in e.items()
+                if k not in IN.PLACED + ("id", "name", "opens")}
+        opts["span"] = "room"
+        _o, w, pos = IN.stands(e, doc)
+        target = ("curtain", eid, (0.0, 0.0)) if e.get("wall") \
+            else ("op", e.get("op"))
+        want = 0.0 if w is None else IN._side_of(e, w)
+        recs = IN.asked(doc, opts, target, want, info)
+        if not recs:
+            compat.flash(self.viewport, tr("No window in this room"), 4000)
+            return
+        self._drapery_hang(doc, recs, info, True)
+        compat.select_ids(self.viewport, {eid})
+        QTimer.singleShot(0, self._library_show)
+
+    def edit_drapery(self, el: dict) -> None:
+        """A curtain's / a blind's own window."""
+        from . import interior as IN
+        from . import interiorui as IU
+        from . import structure as S
+        doc = self.doc()
+        lv = next((r for r in doc["levels"] if r["id"] == el["level"]), None)
+        if lv is None:
+            return
+        at = IN.place(el, doc, S.levels_info(doc, model.elevations))
+        info = ""
+        if at is not None:
+            s0, s1, z0, z1 = IN.span(el, at)
+            on = (at["opening"] or at["wall"])["name"]
+            info = (f"{on}  ·  {compat.fmt_len(s1 - s0)} × "
+                    f"{compat.fmt_len(z1 - z0)}")
+        dlg = IU.DrapeDialog(el, lv, info, self.window,
+                             door=IN.to_floor(el, doc))
+        self._in_place(dlg, self.apply_element)
+        self._live_window(dlg, "struct")       # it, live (livewin.py)
+        if not dlg.exec():
+            return
+        action, new = dlg.result_data()
+        if action == "delete":
+            self.delete_element(el["id"])
+            return
+        if action == "hide":
+            self.hide_element(el["id"], el["name"])
+            return
+        self.apply_element(new)
+        self._again(dlg, lambda: self.edit_element(el["id"]))
+
     # ---- Low walls & guards (guards.py — Pro) ------------------------------------------
     @_project_first
     def start_guard(self) -> None:
@@ -14140,6 +16133,35 @@ class ArchXQ:
         compat.flash(self.viewport, "A gate — click another gap for one "
                      "more; other options, then a click on it: changed. "
                      "Ctrl+Z undoes it", 5000)
+
+    def edit_canopy(self, el: dict) -> None:
+        """A canopy's / a pergola's own window (canopydlg.py, Pro — R4)."""
+        try:
+            from .canopydlg import CanopyDialog
+        except ImportError:                   # the Lite: Pro only
+            compat.flash(self.viewport, tr("Canopies are in ArchXQ IT Pro"),
+                         5000)
+            return
+        doc = self.doc()
+        lv = next((r for r in doc["levels"] if r["id"] == el["level"]), None)
+        if lv is None:
+            return
+        dlg = CanopyDialog(el, lv, self._live(doc), self.window)
+        self._mat_tab(dlg, "roof", el["id"])
+        self._layer_eyes(dlg, el["id"])
+        self._in_place(dlg, self.apply_element)
+        if not dlg.exec():
+            return
+        action, new = dlg.result_data()
+        self._mat_take(dlg, action)
+        if action == "delete":
+            self.delete_element(el["id"])
+            return
+        if action == "hide":
+            self.hide_element(el["id"], el["name"])
+            return
+        self.apply_element(new)
+        self._again(dlg, lambda: self.edit_element(el["id"]))
 
     def edit_guard(self, el: dict) -> None:
         """A low wall's / guard's own window (guards.py)."""
@@ -15142,6 +17164,18 @@ class ArchXQ:
                 c.triggered.connect(
                     lambda _=False, e=eid: QTimer.singleShot(
                         0, lambda: self.edit_element(e, tab="shape")))
+            if rec is not None and rec.get("type") == "roof" \
+                    and rec.get("kind") == "profile":
+                self._profile_menu(sub, rec)          # (R3)
+            elif rec is not None and rec.get("type") == "roof" \
+                    and rec.get("cover") != "glass":
+                self._metal_menu(sub, rec)            # (R3 lot 4)
+            if rec is not None and rec.get("type") == "shaped":
+                u = sub.addAction("Un-adopt — a plain group again")
+                u.setStatusTip("Back to IngeTrazo's own group, as before "
+                               "«Adopt as it is»: its faces and look kept")
+                u.triggered.connect(lambda _=False, e=eid: QTimer.singleShot(
+                    0, lambda: self.unadopt_shape(e)))
             b = sub.addAction(f"Delete {label.lower()}")
             b.triggered.connect(lambda _=False, e=eid: QTimer.singleShot(
                 0, lambda: self.delete_element(e)))
@@ -16237,6 +18271,8 @@ class ArchXQ:
             return "Low walls", g.name or "Low wall"
         if kind == "glazing":
             return "Grids", g.name or "Grid"
+        if kind == "drapery":               # curtains, blinds (interior.py)
+            return "Curtains & blinds", g.name or "Curtain"
         if kind == "shaped":                # adopted as it is (shaped.py)
             return "Adopted pieces", g.name or "Piece"
         if kind == "panel":                 # a «Pattern panel» (P3 D6)
@@ -16405,7 +18441,12 @@ class ArchXQ:
         # it): its bar, on its level (his ask, 18/11 — no Walls › Image /
         # PDF reference to go through)
         ims = [] if selected else self.selected_refs()
-        picked = frozenset(g.uid for g in selected) \
+        # by ELEMENT (its kind and id), not by group: an element made again
+        # by a commit is a new group of the same pick — not a pick (a third
+        # library drawn after every grip let go: tempo real, 10/12/2026)
+        picked = frozenset(
+            (compat.kind_of(g), compat._rec(g).get("id"))
+            if compat._rec(g).get("id") else g.uid for g in selected) \
             | frozenset(id(im) for im in ims)
         if picked != self._last_pick:
             self._last_pick = picked
@@ -16724,7 +18765,7 @@ class ArchXQ:
                   # (a profile along a wall shows and hides with it)
                   # (a «Pattern panel» with the walls' patterns — P3 D6)
                   "walls": ("wall", "profile", "pattern", "panel"),
-                  "openings": ("opening", "glazing"),
+                  "openings": ("opening", "glazing", "drapery"),
                   "roof": ("roof",),
                   # the slabs on their own too (his ask, 2026-10-16) — and
                   # THIS chip decides them: «Structure» off with «Slabs» on
@@ -17398,7 +19439,7 @@ class ArchXQ:
                 bump = getattr(vp.scene, "bump_view", None)
                 if callable(bump):
                     bump()
-                compat.touch_scene(vp, light=True)
+                compat.touch_scene(vp, light=True, preview=False)
                 compat.fresh_frame(vp)
             except Exception:  # noqa: BLE001 — never in the way
                 compat.log_error("settle whole")
@@ -18430,6 +20471,8 @@ class ArchXQ:
         from . import prefs
         if getattr(self, "radial", None) is not None:
             self.radial.dismiss()            # a tool out: the ring goes
+        if getattr(tool, "axq_element", None) != "drapery":
+            self._interior = None            # (another tool: out of it)
         compat.activate_tool(self.viewport, tool)
         # (a finishing tool — a profile round a room — stays in the view it
         # is in: seen in 3D, inside the room — his call, 29/10)
@@ -18480,13 +20523,36 @@ class ArchXQ:
         ArchXQ's elements somewhere? Their records follow, the building is
         rebuilt — and both are ONE Ctrl+Z (edits.py; his ask, 2026-10-08:
         never below what IngeTrazo already does)."""
-        from . import edits
         if self._adopting or not self.alive \
                 or history is not self.viewport.history \
                 or getattr(history, "last_error", None) \
                 or not history.undo_stack or history.undo_stack[-1] is not cmd:
             return
         self._guides_to_level(cmd)
+        # nothing of ours changed since the last command looked (a rename, a
+        # paint, the host's own objects): nothing to adopt, nothing gone —
+        # ~130 ms saved on every such command on his corporate building
+        # (tempo real 18/12/2026). Compared with what the LAST command left,
+        # not with the scene just before this one: a Push/Pull commits what
+        # the screen already shows (a staged commit), and a preview or an
+        # undo in between moves it too — the whole check then.
+        try:
+            sig = self._our_sig()
+        except Exception:  # noqa: BLE001 — the whole check
+            sig = None
+        if sig is not None and sig == self.__dict__.get("_sig_seen"):
+            return
+        try:
+            self._after_command_all(history, cmd)
+        finally:
+            try:
+                self._sig_seen = self._our_sig()
+            except Exception:  # noqa: BLE001
+                self._sig_seen = None
+
+    def _after_command_all(self, history, cmd) -> None:
+        """The whole look after a host's command (``_after_command``)."""
+        from . import edits
         try:                                   # (F3b: the wall it was)
             self._stamp_solid_op(cmd, self.doc())
         except Exception:  # noqa: BLE001 — never block the host's command
@@ -18508,6 +20574,31 @@ class ArchXQ:
         if notes:
             compat.flash(self.viewport, " · ".join(notes)
                          + " — Ctrl+Z undoes it", 5000)
+
+    def _our_sig(self) -> tuple:
+        """What a command of the host could change that ArchXQ follows,
+        read cheaply (~1 ms on his corporate building): the stored data,
+        the model's groups — ours with their record, mesh (its change
+        counter) and placement; any other by itself and how many it holds
+        (ours nested in one, deleted with it). The same as the last command
+        left it: nothing of ours changed (a rename, a paint, a guide)."""
+        sc = self.viewport.scene
+        out = [id(sc), id((getattr(sc, "plugin_data", None) or {}).get(
+            compat.KEY))]
+        for g in sc.groups:
+            ext = getattr(g, "ext", None) or {}
+            rec = ext.get(compat.EXT_KEY)
+            if not isinstance(rec, dict):
+                out.append((id(g), len(getattr(g, "children", None) or ())))
+                continue
+            m = getattr(g, "mesh", None)
+            xf = getattr(g, "xform", None)
+            out.append((id(g), id(rec), id(m),
+                        (getattr(m, "__dict__", None) or {}).get(
+                            "_mut_serial"),
+                        None if xf is None else tuple(xf.data()),
+                        len(getattr(g, "children", None) or ())))
+        return tuple(out)
 
     def _before_command(self, history, cmd) -> None:
         """Just before a command of the host: an EXPLODE of a wall / slab
@@ -18659,11 +20750,23 @@ class ArchXQ:
         # never make the scene change again and again (the refresh loop's
         # lesson)
         tried = self.__dict__.setdefault("_paint_tried", set())
+        # and each group LOOKED AT once, with its mesh (a rebuild that swaps
+        # the mesh is looked at again): the painted ones — 393 groups, 77k
+        # faces on his corporate building — were searched face by face at
+        # every click, ~220 ms (tempo real 18/12/2026)
+        seen = self.__dict__.setdefault("_paint_seen", set())
+        if len(seen) > 50_000:
+            seen.clear()
         bare = []
         for g in self.viewport.scene.groups:
             k = compat.kind_of(g)
-            if k in M.DEFAULTS and id(g) not in tried and not any(
-                    "mat" in f.attrs for f in g.mesh.faces):
+            if k not in M.DEFAULTS or id(g) in tried:
+                continue
+            mark = (id(g), id(g.mesh))
+            if mark in seen:
+                continue
+            seen.add(mark)
+            if not any("mat" in f.attrs for f in g.mesh.faces):
                 bare.append((g, k))
                 tried.add(id(g))
         if not bare:
@@ -18772,6 +20875,43 @@ class ArchXQ:
         except Exception:  # noqa: BLE001 — the file stays as it was
             compat.log_error("heal old ends")
 
+    def _heal_old_cloth(self) -> None:
+        """(C6, 18/12/2026) A file whose curtains were built before their
+        pieces had NAMED materials (interior.look — their cloth rendered
+        as glass): those curtains alone rebuilt once as it opens, in one
+        step. In silence; a file without one is not touched."""
+        if not self.alive or not self.active:
+            return
+        try:
+            old = {compat._rec(g).get("id")
+                   for g in self.viewport.scene.groups
+                   if compat.kind_of(g) == "drapery"
+                   and not any("mat" in f.attrs for f in g.mesh.faces)}
+            old.discard(None)
+            if not old:
+                return
+            doc = self.doc()
+            have = {e["id"] for e in doc.get("structure") or []
+                    if e.get("type") == "drapery"}
+            old &= have
+            if old:
+                compat.commit_some(self.viewport, self.app.key, doc,
+                                   model.elevations, compat.level_layer, old)
+        except Exception:  # noqa: BLE001 — the file stays as it was
+            compat.log_error("heal old cloth")
+
+    def _tidy_materials(self) -> None:
+        """(19/12/2026) The numbered copies of ArchXQ's materials an older
+        version left in the file's material list («Dark granite (2)…(17)»,
+        none of them worn) go as it opens. In silence."""
+        if not self.alive:
+            return
+        try:
+            from . import materials
+            materials.tidy_registry(self.viewport.scene)
+        except Exception:  # noqa: BLE001 — the list stays as it was
+            compat.log_error("tidy materials")
+
     def _on_doc_changed(self) -> None:
         """The host says the document changed — it says so for every
         change of the scene, view ones too. ArchXQ rebuilds its pieces
@@ -18828,6 +20968,8 @@ class ArchXQ:
             self._healed_for = path
             QTimer.singleShot(0, self._heal_old_rim)
             QTimer.singleShot(0, self._heal_old_ends)
+            QTimer.singleShot(0, self._heal_old_cloth)
+            QTimer.singleShot(0, self._tidy_materials)
         try:
             data = repr(self.app.document_data(None))
         except Exception:  # noqa: BLE001
@@ -19124,6 +21266,12 @@ class ArchXQ:
                             self.current in done,
                             dict(doc, _has_plot=self.has_plot(doc)))
         self._library_show()
+        try:                       # (the next one, unchanged: not again)
+            import time as _t
+            st = self._lib_stamp(self._lib_picked()[0])
+            self._lib_fresh = (_t.monotonic(), st[0], st[1])
+        except Exception:  # noqa: BLE001 — drawn again then
+            self.__dict__.pop("_lib_fresh", None)
         self._element_options()
         self.layout_floating()
         QTimer.singleShot(0, self.layout_floating)

@@ -68,11 +68,20 @@ def motion(group):
     "bad" for a motion a record can't hold (scaled, tilted, mirrored)."""
     from .compat import _rec
     ref = _rec(group).get("ref")
-    vs = group.mesh.vertices
-    if not ref or any(r[0] >= len(vs) for r in ref):
+    if not ref:
         return None
+    ext = getattr(group, "ext", None)
+    if isinstance(ext, dict) and "live_cut" in ext:
+        # a live boolean of the host on it (livecut.py): it moves by its
+        # matrix alone — its mesh (the cut) is never read for this
+        from .livecut import where
+        now = where(group, [tuple(r[1:]) for r in ref])
+    else:
+        vs = group.mesh.vertices
+        if any(r[0] >= len(vs) for r in ref):
+            return None
+        now = [_p(vs[r[0]]) for r in ref]
     was = [tuple(r[1:]) for r in ref]
-    now = [_p(vs[r[0]]) for r in ref]
     if all(math.dist(a, b) < TOL for a, b in zip(was, now)):
         return None
     # rigid: every distance kept, and every point rose / sank the same

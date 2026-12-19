@@ -84,6 +84,19 @@ void main() {
 }
 """
 
+def new_context(viewport, known):
+    """The view's GL context when it is not ``known`` (the one our GL
+    objects were made in) — the view moved to another window and Qt made
+    it a new one; None while it is the same. Shared with ``refs``."""
+    try:
+        ctx = viewport.context()
+    except Exception:  # noqa: BLE001
+        return None
+    if ctx is None or ctx is known:
+        return None
+    return ctx
+
+
 _PAINTERS: dict = {}       # id(viewport) -> SkyPainter
 _FAILED = False            # one error: the host's sky for the rest of the session
 
@@ -114,6 +127,21 @@ class SkyPainter:
         self.dirty = True
         self.frames = 0
         self.error = None
+        self.ctx = None                       # the GL context prog/vao/tex live in
+
+    def _same_context(self) -> bool:
+        """The GL objects belong to the view's context of now. Moving the
+        view to another window — the host's two, three or four views, the
+        MultiView extension — makes Qt remake its context: the old program,
+        VAO and texture are then dead, and binding them closed IngeTrazo
+        (access violation, #132, 11/12/2026). Forget them; they are remade."""
+        ctx = new_context(self.vp, self.ctx)
+        if ctx is None:
+            return True
+        self.ctx = ctx
+        self.prog = self.vao = self.tex = None   # the old context took them along
+        self.dirty = True
+        return False
 
     # -- the host calls this, inside paintGL, context current ------------------------
     def draw(self, mvp) -> None:
@@ -139,6 +167,7 @@ class SkyPainter:
         from PySide6.QtOpenGL import (QOpenGLShader, QOpenGLShaderProgram,
                                       QOpenGLTexture, QOpenGLVertexArrayObject)
         gl = self.vp._gl
+        self._same_context()
         if self.prog is None:
             p = QOpenGLShaderProgram()
             if not (p.addShaderFromSourceCode(QOpenGLShader.Vertex, _VS)
@@ -222,6 +251,10 @@ class SkyPainter:
             surf = prev.surface() if prev is not None else None
         except Exception:
             prev = surf = None
+        if new_context(self.vp, self.ctx) is not None:
+            self.tex = self.vao = self.prog = None   # made in a context now gone
+            self.ctx = None
+            return
         try:
             self.vp.makeCurrent()
             if self.tex is not None:

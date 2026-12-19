@@ -1303,6 +1303,29 @@ def roof_grips(r: dict, z: float) -> list[Grip]:
     kind = r.get("kind")
     if kind == "hidden" or not r.get("corners"):
         return []
+    if kind == "canopy":
+        # a CANOPY (R4): how far out, its ends, its height — none of a
+        # roof's (no eaves, no overhang)
+        from . import canopy as CN
+        return [Grip(k, p, ax, v, tip=tip)
+                for k, p, ax, v, tip in CN.grip_points(r, z)]
+    if kind == "tower":
+        # a TOWER's (T, 09/12/2026 — rooftower): its eaves' overhang all
+        # round, its tip up / down (steeper, flatter)
+        from . import rooftower as RT
+        got = RT.circle(r["corners"])
+        if got is None:
+            return []
+        cx, cy, R = got
+        o = float(r.get("overhang", 0.5))
+        under, top = RT.profile(r, R)
+        H = R * math.tan(math.radians(float(r.get("slope", RT.SLOPE))))
+        return [Grip("e0", (cx + R + o, cy, z + under[0][1]),
+                     (1.0, 0.0, 0.0), o,
+                     tip="Overhang of the eaves — all round"),
+                Grip("tt", (cx, cy, z + top[-1][1]), (0.0, 0.0, 1.0), H,
+                     tip="Its tip: up or down — the tower steeper or "
+                         "flatter")]
     pts = [tuple(p) for p in r["corners"]]
     gable = set()
     if kind == "gable" and len(pts) == 4:
@@ -1314,6 +1337,13 @@ def roof_grips(r: dict, z: float) -> list[Grip]:
     elif kind == "gable":                 # an L / any plan: its gable ends
         from . import structure as S
         gable = S.roof_gable_sides(r)
+    elif kind == "profile" and len(pts) == 4:
+        # a PROFILE roof (R3): its ends are the sides across its run
+        from . import roofprofile as RPF
+        _P, _c, ux, _uy, _A, _B = RPF.frame(r)
+        gable = {i for i in range(4)
+                 if abs(_outward(pts, i)[0] * ux[0]
+                        + _outward(pts, i)[1] * ux[1]) > 0.7}
     ov = float(r.get("overhang", 0.5))
     go = float(r.get("go", ov))
     out = []
@@ -1323,11 +1353,16 @@ def roof_grips(r: dict, z: float) -> list[Grip]:
         g = i in gable
         d = go if g else ov
         m = ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
-        out.append(Grip(f"e{i}", (m[0] + nn[0] * d, m[1] + nn[1] * d, z),
-                        (nn[0], nn[1], 0.0), d,
-                        tip="Overhang of the gable ends" if g
-                        else "Overhang of the eaves — all round",
-                        extra={"go": g}))
+        # (a side AGAINST A WALL — a porch on beams leaning on the house,
+        # roofbeams «ow»: no overhang there, so no grip for one)
+        leans = any(math.dist(m, ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
+                    < 0.05 for a, b in r.get("ow") or ())
+        if not leans:
+            out.append(Grip(f"e{i}", (m[0] + nn[0] * d, m[1] + nn[1] * d, z),
+                            (nn[0], nn[1], 0.0), d,
+                            tip="Overhang of the gable ends" if g
+                            else "Overhang of the eaves — all round",
+                            extra={"go": g}))
         # the SIDE itself, on the walls' line: it moves parallel and the
         # overhang stays (his project, 2026-10-18: he pulled the roof's side
         # out 3 m with the eaves' grip and got a 3 m overhang all round)
@@ -1335,7 +1370,69 @@ def roof_grips(r: dict, z: float) -> list[Grip]:
             out.append(Grip(f"s{i}", (m[0], m[1], z), (nn[0], nn[1], 0.0),
                             0.0, "move", True,
                             "Move this side, parallel — the overhang stays"))
+    from . import edition
+    if not edition.lite() and kind in ("gable", "hip", "flat", "shed",
+                                       "butterfly", "mansard"):
+        from . import structure as S
+        if kind == "gable" and len(pts) == 4 \
+                and S.pitched_plan(r) == "rect":
+            out.append(_ridge_grip(r, z))
+        # its CORNERS (R3 lot 3, 06/12/2026): a gable / hip / flat one's
+        # anywhere (the skeleton remade); a rectangle's two sides follow
+        if kind not in S.RECT_ONLY or len(pts) == 4:
+            rect = kind in S.RECT_ONLY
+            for i, p in enumerate(pts):
+                out.append(Grip(
+                    f"v{i}", (p[0], p[1], z), (1.0, 0.0, 0.0), 0.0, "point",
+                    tip="Its corner — its two sides follow: still a "
+                        "rectangle" if rect else
+                        "Its corner — drag it anywhere: the roof follows "
+                        "its new outline"))
+    if kind == "profile" and len(pts) == 4:
+        # its JUNCTIONS (R3, 06/12/2026): one on each, on its end — drag it
+        # across and up / down; every bay follows
+        from . import roofprofile as RPF
+        _P, _c, _ux, uy, _A, _B = RPF.frame(r)
+        n = len(r.get("prof") or RPF.DEFAULT)
+        one = int(r.get("rep", 1)) == 1
+        for i, p in RPF.junction_points(r, z):
+            edge = i in (0, n - 1)
+            out.append(Grip(
+                f"j{i}", p, (uy[0], uy[1], 0.0), 0.0, "point",
+                tip=("Drag this edge: up / down — across, the roof's side "
+                     "(the other junctions stay)" if one else
+                     "Drag it up / down — the bays keep their width")
+                if edge else
+                "Drag this junction: across and up / down — every bay "
+                "follows. Arrows: one way only",
+                extra={"e2": (0.0, 0.0, 1.0), "shape": "circle", "j": i}))
+        # each slope's middle: pulled out, an arc (R3 lot 2 — as a wall's
+        # bend grip); 0: straight again
+        for s, p, nrm, rise in RPF.bend_points(r, z):
+            out.append(Grip(
+                f"b{s}", p, nrm, rise,
+                tip="Bend this slope — pull its middle: an arc (0: "
+                    "straight again; a half circle at most)"))
     return out
+
+
+def _ridge_grip(r: dict, z: float) -> Grip:
+    """A rectangular gable's RIDGE (R3 lot 3): on its top, over the end at
+    +x — across and up / down, each side's slope following."""
+    from . import structure as S
+    (cx, cy), ux, uy, A, B = S.gable_frame(r)
+    t1, _t2, ym = S.gable_ridge(r, B)
+    h1, _h2 = S.gable_eaves(r, B)
+    H = h1 + (B + ym) * t1
+    d1 = float(r.get("t", 0.20)) / math.cos(math.atan(t1))
+    X = A + float(r.get("go", r.get("overhang", 0.5)))
+    p = (cx + ux[0] * X + uy[0] * ym, cy + ux[1] * X + uy[1] * ym,
+         z + H + d1)
+    return Grip("r", p, (uy[0], uy[1], 0.0), 0.0, "point",
+                tip="Drag the ridge: across and up / down — each side's "
+                    "slope follows, the eaves stay. Arrows: one way only",
+                extra={"e2": (0.0, 0.0, 1.0), "shape": "circle",
+                       "ym": ym})
 
 
 def flight_changed(doc: dict, e: dict, key: str, v, grip=None):
@@ -1421,6 +1518,74 @@ def element_changed(doc: dict, eid: str, key: str, v, grip=None):
         return grip_changed(doc, e, key, v)
     if t == "glazing":
         return glazing_changed(doc, e, key, v, grip)
+    if t == "drapery":                   # interiorui.py (Pro)
+        from .interiorui import grip_changed as dg
+        return dg(doc, e, key, v, grip)
+    if t == "roof" and e.get("kind") == "canopy":
+        # a CANOPY's grips (R4 — canopy.grip_points)
+        from . import canopy as CN
+        got, why = CN.grip_moved(e, key, v, doc)
+        if why:
+            return doc, why
+        why = S.why_not(got)
+        return (doc, why) if why else (_struct_set(doc, got), None)
+    if t == "roof" and key == "tt":   # a TOWER's tip (rooftower)
+        from . import rooftower as RT
+        got = RT.circle(e["corners"])
+        if got is None:
+            return doc, "Gone"
+        s = math.degrees(math.atan2(max(float(v), 0.0), got[2]))
+        if not 5.0 <= s <= 75.0:
+            return doc, "A tower's slope goes from 5° to 75°"
+        r["slope"] = round(s, 2)
+        return _struct_set(doc, r), None
+    if t == "roof" and key.startswith("ch") and key[2:].isdigit():
+        # a CHIMNEY moved over its roof (R5 lot 2 — roofchim.py)
+        from . import roofchim as CH
+        v = tuple(v) if isinstance(v, (tuple, list)) else (float(v), 0.0)
+        cs = [dict(c) for c in e.get("chim") or []]
+        i = int(key[2:])
+        if i >= len(cs):
+            return doc, "Gone"
+        cs[i]["x"] = round(float(cs[i]["x"]) + float(v[0]), 4)
+        cs[i]["y"] = round(float(cs[i]["y"]) + (float(v[1]) if len(v) > 1
+                                                else 0.0), 4)
+        planes = lv.get("planes")
+        if planes is not None:
+            rr = dict(e, chim=cs[:i] + cs[i + 1:])
+            why = CH.why(rr, S._roof_faces(e, lv["base"], lv["wall_t"]),
+                         planes, cs[i])
+            if why:
+                return doc, why
+        r["chim"] = cs
+        return _struct_set(doc, r), None
+    if t == "roof" and key.startswith("dm") and key[2:].isdigit():
+        # a DORMER moved over its roof (R5 lot 3 — roofdormer.py): its
+        # front square to the eaves of the slope it lands on (``math``: the
+        # module's — imported here it hid it from the whole function)
+        from . import roofcut as RC
+        from . import roofdormer as DM
+        v = tuple(v) if isinstance(v, (tuple, list)) else (float(v), 0.0)
+        ds = [dict(d) for d in e.get("dorm") or []]
+        i = int(key[2:])
+        if i >= len(ds):
+            return doc, "Gone"
+        ds[i]["x"] = round(float(ds[i]["x"]) + float(v[0]), 4)
+        ds[i]["y"] = round(float(ds[i]["y"]) + (float(v[1]) if len(v) > 1
+                                                else 0.0), 4)
+        planes = lv.get("planes")
+        if planes is not None:
+            pl = RC.plane_at(planes, ds[i]["x"], ds[i]["y"])
+            if pl is not None and pl.angle > 0.05:
+                e1, _e2, _n = pl.axes()
+                ds[i]["a"] = round(math.degrees(math.atan2(e1[1], e1[0])), 3)
+            rr = dict(e, dorm=ds[:i] + ds[i + 1:])
+            why = DM.why(rr, S._roof_faces(rr, lv["base"], lv["wall_t"]),
+                         planes, ds[i])
+            if why:
+                return doc, why
+        r["dorm"] = ds
+        return _struct_set(doc, r), None
     if t == "roof" and key.startswith("e"):   # an eave's overhang
         if not 0.0 <= v <= 3.0:
             return doc, "An overhang goes from 0 to 3 m"
@@ -1428,6 +1593,45 @@ def element_changed(doc: dict, eid: str, key: str, v, grip=None):
         if not lv.get("go") and "go" not in e:
             r["go"] = float(e.get("overhang", 0.5))   # the gable ends stay
         return _struct_set(doc, r), None
+    if t == "roof" and key.startswith("j") and key[1:].isdigit():
+        # a PROFILE roof's junction (R3, 06/12/2026): across and up / down
+        from . import roofprofile as RPF
+        v = tuple(v) if isinstance(v, (tuple, list)) else (0.0, float(v))
+        dy = float(v[0]) if len(v) > 0 else 0.0
+        dz = (float(v[1]) if len(v) > 1 else 0.0) + \
+            (float(v[2]) if len(v) > 2 else 0.0)
+        got, why = RPF.junction_moved(e, int(key[1:]), dy, dz)
+        if why:
+            return doc, why
+        why = S.why_not(got)
+        return (doc, why) if why else (_struct_set(doc, got), None)
+    if t == "roof" and key == "r":     # a gable's ridge (R3 lot 3)
+        v = tuple(v) if isinstance(v, (tuple, list)) else (float(v), 0.0)
+        dy = float(v[0]) if len(v) > 0 else 0.0
+        dz = (float(v[1]) if len(v) > 1 else 0.0) + \
+            (float(v[2]) if len(v) > 2 else 0.0)
+        got, why = S.gable_ridge_moved(e, dy, dz)
+        if why:
+            return doc, why
+        why = S.why_not(got)
+        return (doc, why) if why else (_struct_set(doc, got), None)
+    if t == "roof" and key.startswith("v") and key[1:].isdigit():
+        # a roof's corner (R3 lot 3): the outline remade
+        v = tuple(v) if isinstance(v, (tuple, list)) else (float(v), 0.0)
+        got, why = S.roof_corner_moved(e, int(key[1:]), float(v[0]),
+                                       float(v[1]) if len(v) > 1 else 0.0)
+        if why:
+            return doc, why
+        why = S.why_not(got)
+        return (doc, why) if why else (_struct_set(doc, got), None)
+    if t == "roof" and key.startswith("b") and key[1:].isdigit():
+        # a PROFILE roof's slope bent (R3 lot 2): its rise, metres
+        from . import roofprofile as RPF
+        got, why = RPF.bent_to(e, int(key[1:]), float(v))
+        if why:
+            return doc, why
+        why = S.why_not(got)
+        return (doc, why) if why else (_struct_set(doc, got), None)
     if t == "roof" and key.startswith("s"):   # a side, moved parallel
         pts = [list(p) for p in e["corners"]]
         i = int(key[1:])
@@ -1444,6 +1648,11 @@ def element_changed(doc: dict, eid: str, key: str, v, grip=None):
         except Exception:  # noqa: BLE001
             return doc, "Not a roof outline"
         r["corners"] = pts
+        if e.get("kind") == "profile":
+            # one bay: its junctions stay where they are, the edge's
+            # stretch grows (R3 — a wall's way)
+            from . import roofprofile as RPF
+            r = RPF.keep_junctions(e, r)
         why = S.why_not(r)
         return (doc, why) if why else (_struct_set(doc, r), None)
     if t in ("column", "footing") and key[:1] in ("v", "s") \

@@ -154,6 +154,25 @@ def plans(doc: dict, style: dict) -> list[dict]:
     return out
 
 
+def roofs(doc: dict, style: dict) -> list[dict]:
+    """The ROOF PLAN (roofsheet.py, Pro): one sheet for the whole building
+    after its floor plans (the next A-1xx), when it has a roof."""
+    try:
+        from . import roofsheet as RS
+    except ImportError:                       # (the Lite: no roof plan)
+        return []
+    if not RS.has_roof(doc) or not doc.get("walls"):
+        return []
+    W = DS.words(style)
+    names = style["names"]
+    g = int(names.get("plan_group", 1))
+    n = len(plans(doc, style))
+    return [{"id": "roof", "kind": "roof",
+             "levels": [lv["id"] for lv in doc.get("levels") or []],
+             "number": f"{names['prefix']}{g}{n + 1:02d}",
+             "title": W["roof_plan"], "group": "plans"}]
+
+
 def section_lines(doc: dict, style: dict) -> list[dict]:
     """The section lines of the set: A-A and B-B through the building's
     middle (clear of the walls — ``docs.clear_line``; style:
@@ -375,13 +394,13 @@ def _laid(s: dict, rec: dict) -> dict:
 
 def the_set(doc: dict, style: dict) -> list[dict]:
     """Every sheet of the set in the book's order — the area schedule
-    (A-001), plans (A-1xx), sections (A-2xx), elevations (A-3xx), views
+    (A-001), plans (A-1xx, the roof plan after them), sections (A-2xx), elevations (A-3xx), views
     sheets (A-4xx) — with its stored choices laid on and its state."""
     recs = records(doc)
     out = []
     for s in schedules(doc, style) + plans(doc, style) \
-            + sections(doc, style) + elevations(doc, style) \
-            + boards(doc, style):
+            + roofs(doc, style) + sections(doc, style) \
+            + elevations(doc, style) + boards(doc, style):
         rec = recs.get(s["id"]) or {}
         s = _laid(s, rec)
         st = state(doc, s)

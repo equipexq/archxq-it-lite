@@ -96,6 +96,13 @@ CATS = {
     "roof": ((N_("Pitched"), ("gable", "hip", "shed", "butterfly", "mansard",
                               "lt")),
              (N_("Flat"), ("flat", "hidden")),
+             (N_("Profile"), ("profile", "p_bays", "p_saw", "p_monitor",
+                              "p_bfly", "p_vault", "p_segment", "p_csaw")),
+             # (T — rooftower.py: a round room's)
+             (N_("Tower"), ("t_cone", "t_bell", "t_dome", "t_oct")),
+             # (R4, Pro — canopy.py)
+             (N_("Canopies"), ("c_slab", "c_glass", "c_metal",
+                               "c_pergola")),
              # (markets.py — layers and rafters of the US, Europe; 2c)
              (N_("By market"), ("rsolid", "r_rus2x8", "r_reutimber",
                                 "r_rsteel", "r_rcold", "r_rustruss",
@@ -107,6 +114,13 @@ CATS = {
                 (N_("Open (cobogó)"), ("square", "diamond", "lattice",
                                        "vslats", "hslats")),
                 (N_("Security"), ("bars",))),
+    "drapery": ((N_("Curtains"), ("wave", "pinch", "box", "inverted",
+                                  "pencil", "eyelet", "pocket", "tab")),
+                (N_("Ready-made"), ("sheer", "blackout", "double", "boxed",
+                                    "tied", "cafe")),
+                (N_("Blinds"), ("roller", "dual", "roman", "venetian",
+                                "alu", "honeycomb", "vertical", "panel",
+                                "shutters"))),
     "column": ((N_("Plain"), ("rect", "round")),
                (N_("Round orders"), ("round_tuscan", "round_doric",
                                      "round_attic", "round_empire",

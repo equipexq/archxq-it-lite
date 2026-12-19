@@ -311,6 +311,7 @@ def _faded_texture(viewport, path: str, fade: float):
     except OSError:
         return None
     key = (round(float(fade), 3), stamp)
+    _forget_if_new_context(viewport)
     cache = vars(viewport).setdefault("_axq_faded", {})
     got = cache.get(path)
     if got is not None and got[0] == key:
@@ -338,12 +339,25 @@ def _faded_texture(viewport, path: str, fade: float):
     return tex
 
 
+def _forget_if_new_context(viewport) -> None:
+    """The view moved to another window (two to four views, MultiView): Qt
+    made it a new GL context and our faded textures died with the old one
+    — dropped, never bound or destroyed there (#132, 11/12/2026)."""
+    from .skydraw import new_context
+    d = vars(viewport)
+    ctx = new_context(viewport, d.get("_axq_faded_ctx"))
+    if ctx is not None:
+        d["_axq_faded_ctx"] = ctx
+        d.pop("_axq_faded", None)
+
+
 def unsharpen(viewport) -> None:
     if vars(viewport).pop("_axq_get_texture", None) is not None:
         vars(viewport).pop("_get_texture", None)
     if vars(viewport).pop("_axq_draw_images", None) is not None:
         vars(viewport).pop("_draw_image_planes", None)
     vars(viewport).pop("_axq_fading", None)
+    _forget_if_new_context(viewport)
     for _key, tex in (vars(viewport).pop("_axq_faded", None) or {}).values():
         try:
             tex.destroy()

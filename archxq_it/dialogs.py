@@ -2482,7 +2482,9 @@ class WallDialog(QDialog):
                 wall.get("frame"),
                 lambda: (self._cut_refresh(), self._layers_refresh(),
                          self._eye_owner() and self._build_rows()),
-                curved=not S.layered_roof(dict(wall, frame={"kind": "wood"})),
+                # (a TOWER's: radial rafters — rooftower)
+                curved=not (S.layered_roof(dict(wall, frame={"kind": "wood"}))
+                            or wall.get("kind") == "tower"),
                 roof=True,
                 trusses_ok=wall.get("kind") in ("gable", "shed"))
             ll.addWidget(self.frame_box)
@@ -3336,6 +3338,13 @@ def _pic_roof(kind):
         elif kind == "shed":
             L.poly(p, [(8, 26), (52, 12)], acc, 2.2)
             L.poly(p, [(12, 24), (12, 38), (48, 38), (48, 14)], ink, 1.6)
+        elif kind == "profile":                     # (R3) a sawtooth
+            L.poly(p, [(8, 26), (20, 12), (20, 26), (36, 12), (36, 26),
+                       (52, 12)], acc, 2.0)
+            L.poly(p, [(12, 26), (12, 38), (48, 38), (48, 26)], ink, 1.6)
+        elif kind == "tower":                       # (T) a spire
+            L.poly(p, [(14, 26), (30, 4), (46, 26)], acc, 2.2)
+            L.poly(p, [(18, 26), (18, 38), (42, 38), (42, 26)], ink, 1.6)
         else:                                       # hidden: a parapet
             L.poly(p, [(12, 14), (12, 38), (48, 38), (48, 14)], ink, 1.6)
             L.poly(p, [(14, 24), (30, 19), (46, 24)], acc, 2.0)
@@ -3552,7 +3561,8 @@ class _ElView(QWidget):
 #: the roof's types in its chips
 ROOF_KINDS = (("gable", "Gable"), ("hip", "Hip"), ("flat", "Flat"),
               ("shed", "Shed"), ("hidden", "Hidden"),
-              ("butterfly", "Butterfly"), ("mansard", "Mansard"))
+              ("butterfly", "Butterfly"), ("mansard", "Mansard"),
+              ("profile", "Profile"), ("tower", "Tower"))
 
 
 class ElementDialog(QDialog):
@@ -3640,12 +3650,14 @@ class ElementDialog(QDialog):
         return S.joist_span(s, turn), depth
 
     def __init__(self, el: dict, level: dict, parent=None,
-                 picks=(), types=None, row=None) -> None:
+                 picks=(), types=None, row=None, roofed: bool = False) -> None:
         """``picks``: «Select its row (5 columns)», «Select all … on this
         level» — a button each; it closes with action "pick:<i>".
         ``types``: YOUR slab types (a floor slab's Layers tab). ``row``: a
         column of a «Column row» (colrows.py) — {"name", "n", "closed",
-        "opts"}: its «Row» part, and what is changed goes to the row."""
+        "opts"}: its «Row» part, and what is changed goes to the row.
+        ``roofed``: a column under one of its level's roofs — «Stands on:
+        The roof» offered (R5, 07/12/2026)."""
         import math
         from . import look as L
         from . import structure as S
@@ -3730,6 +3742,23 @@ class ElementDialog(QDialog):
             self.f_h.setValue(float(el["height"]) if own else 3.0)
             form.addRow("Its own", self.f_h)
             self.f_h.setEnabled(own)
+            # STANDING ON ITS LEVEL'S ROOF (R5, 07/12/2026): offered only
+            # with a roof over it (never a dead choice)
+            self.f_on = None
+            if roofed or el.get("on") == "roof":
+                self.f_on = L.Chips()
+                self.f_on.addItem("The level's floor", "floor",
+                                  tip="On the floor of its level, as ever")
+                self.f_on.addItem("The roof", "roof",
+                                  tip="On top of its level's roof — its "
+                                      "foot follows the slope, 1 mm over "
+                                      "it; its own height from the roof's "
+                                      "top at its centre")
+                self.f_on.setCurrentIndex(1 if el.get("on") == "roof"
+                                          else 0)
+                form.addRow("Stands on", self.f_on)
+                self.f_on.currentIndexChanged.connect(self._on_roof)
+                self._on_roof()
             self.f_hmode.currentIndexChanged.connect(self._sync)
             self.f_h.valueChanged.connect(self._sync)
             self.f_section.currentIndexChanged.connect(self._sync)
@@ -3889,7 +3918,8 @@ class ElementDialog(QDialog):
         elif t == "roof":
             from PySide6.QtWidgets import QCheckBox
             fold = L.Fold("Type", "roof.type")
-            self.f_kind = L.Chips(width=86)
+            # seven: four to a row, never wider than the window's column
+            self.f_kind = L.Chips(width=86, wrap=4)
             for k, text in ROOF_KINDS:
                 self.f_kind.addItem(text, k, pic=_pic_roof(k))
             self.f_kind.setCurrentIndex(max(0, self.f_kind.findData(
@@ -3897,6 +3927,14 @@ class ElementDialog(QDialog):
             fold.box.addWidget(self.f_kind)
             gl.addWidget(fold)
             self.fold_kind = fold
+            self._tower_fold(gl, el)
+            self._profile_fold(gl, el)
+            self._cover_fold(gl, el, measure)
+            self._cuts_fold(gl, el, measure)
+            self._chim_fold(gl, el)
+            self._dorm_fold(gl, el)
+            self._sol_fold(gl, el)
+            self._drain_fold(gl, el, measure)
             fold = L.Fold("Slope & overhangs", "roof.size")
             form = fold.form(self.d_size)
             measure(form, "slope", "Slope", 5.0, 75.0, 5.0, "°")
@@ -3938,8 +3976,30 @@ class ElementDialog(QDialog):
                                      "the level's floor — a lean-to on "
                                      "columns, a porch lower than the house. "
                                      "No wall is filled up to it")
-            self.f_zmode.setCurrentIndex(1 if S.own_height(el) else 0)
+            # ON THE BEAMS (roofbeams — his ask, 09/12/2026: a porch, a
+            # veranda): their top under its eaves, followed as they change
+            self.f_zmode.addItem("On the beams", "beams",
+                                 tip="It rests on the top of the beams under "
+                                     "its eaves — a porch, a veranda — and "
+                                     "follows them when they change")
+            self.f_zmode.setCurrentIndex(
+                {"own": 1, "beams": 2}.get(el.get("zmode"), 0))
             form.addRow("Height", self.f_zmode)
+            # …and its ends where no wall stands under them
+            self.f_bend = L.Chips()
+            self.f_bend.addItem("Open", "open",
+                                tip="Nothing under the roof at its ends: the "
+                                    "roof seen from below")
+            self.f_bend.addItem("Boarded", "boarded",
+                                tip="Timber boards on the end beam, up to the "
+                                    "roof")
+            self.f_bend.addItem("Glass", "glass",
+                                tip="Glass in a thin frame on the end beam, "
+                                    "up to the roof")
+            self.f_bend.setCurrentIndex(
+                {"boarded": 1, "glass": 2}.get(el.get("gend"), 0))
+            self.rows["bend"] = QLabel("Ends")
+            form.addRow(self.rows["bend"], self.f_bend)
             el.setdefault("zh", 2.50)
             measure(form, "zh", "Eaves at", 0.5, 12.0, fmax=50.0)
             self.rows["zh"].setToolTip(
@@ -3958,6 +4018,7 @@ class ElementDialog(QDialog):
             self.zh_note = L.hint("")
             form.addRow("", self.zh_note)
             self.f_zmode.currentIndexChanged.connect(self._sync)
+            self.f_bend.currentIndexChanged.connect(self._sync)
             gl.addWidget(fold)
             self.fold_height = fold
             fold = L.Fold("Ridge & fall", "roof.ridge")
@@ -4054,6 +4115,11 @@ class ElementDialog(QDialog):
             # seen from the side, its curve in plan
             from . import beamshapetab
             beamshapetab.add_tab(self, el, row)
+        elif t == "roof":
+            # a PROFILE roof's section (R3 lot 2, 06/12/2026): its Shape
+            # tab — shown while the roof is one
+            from . import roofprofiletab
+            roofprofiletab.add_tab(self, el)
         if t == "slab" and not el.get("ceiling") and not el.get("block"):
             # its LAYERS (slab layers, 2026-10-23): the wall's tab
             self._layers_tab(el)
@@ -4314,6 +4380,18 @@ class ElementDialog(QDialog):
             form.addRow(tr(part.label), w)
 
     # -- live ------------------------------------------------------------------------
+    def _on_roof(self, *_a) -> None:
+        """«Stands on: The roof» (R5): its height is its own, from the roof
+        — «To the slab above» means nothing there (shown, not offered)."""
+        f_on = getattr(self, "f_on", None)
+        if f_on is None:
+            return
+        roof = f_on.currentData() == "roof"
+        if roof and self.f_hmode.currentIndex() == 0:
+            self.f_hmode.setCurrentIndex(1)
+        self.f_hmode.setEnabled(not roof)
+        self._sync()
+
     def _sync(self, *_a) -> None:
         import math
         from . import structure as S
@@ -4414,7 +4492,15 @@ class ElementDialog(QDialog):
         elif t == "roof":
             k = e["kind"]
             self.fold_kind.set_pick(self.f_kind.currentText())
-            sloped = k in ("gable", "hip", "shed")
+            self._tower_sync(e)
+            self._profile_sync(e)
+            self._cover_sync(e)
+            self._cuts_sync(e)
+            self._chim_sync(e)
+            self._dorm_sync(e)
+            self._sol_sync(e)
+            self._drain_sync(e)
+            sloped = k in ("gable", "hip", "shed", "tower")
             is_l = getattr(self, "_is_l", False)
             from . import roof_any
             rect_gable = k == "gable" and roof_any.is_rect(e["corners"])
@@ -4422,7 +4508,7 @@ class ElementDialog(QDialog):
                             ("slope2", rect_gable),
                             ("eave2", rect_gable),
                             ("overhang", k != "hidden"),
-                            ("go", k == "gable"),
+                            ("go", k in ("gable", "profile")),
                             ("ridge", k == "gable" and not is_l),
                             ("main", k == "gable" and is_l),
                             ("fall", k in ("shed", "hidden")),
@@ -4433,12 +4519,27 @@ class ElementDialog(QDialog):
             self.fold_ridge.setVisible(k in ("gable", "shed", "hidden"))
             self.fold_hidden.setVisible(k in ("flat", "hidden"))
             own = self.f_zmode.currentData() == "own"
+            on_beams = self.f_zmode.currentData() == "beams"
             self.fields["zh"].setEnabled(own)
             self.fold_height.set_pick(compat.fmt_len(e["zh"]) if own
+                                      else tr("On the beams") if on_beams
                                       else "On the walls")
+            # (its ends on beams: a gable's, a shed's, a butterfly's — a
+            # glass roof has its own «End walls»)
+            ends = on_beams and k in ("gable", "shed", "butterfly") \
+                and self.f_cover.currentData() != "glass"
+            self.f_bend.setVisible(ends)
+            self.rows["bend"].setVisible(ends)
             dh = float(e.get("eave2") or 0.0) if rect_gable else 0.0
             if own:
                 note = self._roof_heights(e)
+            elif on_beams:
+                note = tr("Its eaves on the top of the beams under them — "
+                          "{h} over the floor.",
+                          h=compat.fmt_len(float(self.el.get(
+                              "zb", e.get("zh", 2.5))))) \
+                    if self.el.get("zmode") == "beams" else \
+                    tr("Its eaves on the top of the beams under them.")
             elif abs(dh) > 1e-6:          # a lifted eave (eave2)
                 note = tr("Its eaves at the top of the level's walls — the "
                           "other side's {d} higher." if dh > 0 else
@@ -4460,6 +4561,13 @@ class ElementDialog(QDialog):
                 and abs(e["slope2"] - e["slope"]) > 1e-6
             deg = f"{e['slope']:.0f}°" + (f" / {e['slope2']:.0f}°" if two
                                           else "")
+            if k == "profile":                 # (R3) its slopes' pitches
+                from . import roofprofile as RPF
+                angs = [a for a in RPF.angles(e) if a > 0.5] or [0.0]
+                lo, hi = min(angs), max(angs)
+                deg = f"{lo:.0f}°" + (f"–{hi:.0f}°" if hi - lo > 0.5
+                                      else "")
+                sloped = True
             self.head.set_summary([self.f_kind.currentText(),
                                    "{" + deg + "}"
                                    if sloped else "", compat.fmt_area(area)])
@@ -4579,6 +4687,1015 @@ class ElementDialog(QDialog):
         st.changed = False
         st.follow(el)
 
+    # ── a roof's COVERING: solid or glass (R2, 05/12/2026) ───────────────
+    def _cover_fold(self, gl, el: dict, measure) -> None:
+        """«Covering»: Solid / Glass — with glass, its grid (or the pattern
+        put in by Tools ▸ Patterns), bars, colours, opaque panels and end
+        walls (roofglass.py)."""
+        from PySide6.QtWidgets import QComboBox, QPushButton
+        from . import curtain as CW
+        from . import look as L
+        from . import roofglass as RG
+        fold = L.Fold("Covering", "roof.cover")
+        form = fold.form()
+        self.f_cover = L.Chips()
+        self.f_cover.addItem("Solid", "solid",
+                             tip="The roof's slab — tiles, sheets, concrete "
+                                 "(its layers, its rafters)")
+        self.f_cover.addItem("Glass", "glass",
+                             tip="A frame of glazing bars with glass between "
+                                 "on every slope — a skylight roof, a "
+                                 "greenhouse, an atrium")
+        # METAL SHEETS (R3 lot 4, 06/12/2026 — roofmetal.py): every slope;
+        # «Mixed» only while some slopes are (a right-click made them)
+        self.f_cover.addItem("Metal sheet", "metal",
+                             tip="Corrugated metal sheets on every slope — "
+                                 "a right-click on a slope: that one only")
+        self.f_cover.addItem("Mixed", "mixed",
+                             tip="Some slopes metal sheets, the others "
+                                 "solid — a right-click on a slope changes "
+                                 "it")
+        self.f_cover.setCurrentIndex(max(0, self.f_cover.findData(
+            "mixed" if el.get("mslopes") and el.get("cover") != "glass"
+            else el.get("cover") or "solid")))
+        form.addRow("Covering", self.f_cover)
+        self.f_mribs = L.Chips()
+        self.f_mribs.addItem("Texture", False,
+                             tip="Their look only: light, any size of roof")
+        self.f_mribs.addItem("Corrugated", "corrugated",
+                             tip="The sheets' ribs built: 76 mm waves, "
+                                 "18 mm deep — for a close-up")
+        self.f_mribs.addItem("Trapezoidal", "trapezoid",
+                             tip="The sheets' ribs built: a 40 mm rib every "
+                                 "250 mm — for a close-up")
+        self.f_mribs.setCurrentIndex(max(0, self.f_mribs.findData(
+            el.get("msheet", "corrugated") if el.get("mribs") else False)))
+        self.f_mribs.currentIndexChanged.connect(self._sync)
+        form.addRow("Ribs", self.f_mribs)
+        self.rows["mribs"] = form.labelForField(self.f_mribs)
+        self.cover_form = form
+        self.cover_why = L.hint("")
+        form.addRow("", self.cover_why)
+        for k, v in RG.DEFAULTS.items():
+            el.setdefault(k, v)
+        measure(form, "ga", "Panes along the eaves", 0.3, 3.0, 0.05)
+        self.rows["ga"].setToolTip(
+            "About how wide each pane is, along the eaves — the bars spaced "
+            "so the panes come out whole and equal")
+        measure(form, "gu", "Panes up the slope", 0.3, 3.0, 0.05)
+        self.rows["gu"].setToolTip(
+            "About how long each pane is, up the slope — whole and equal")
+        measure(form, "gw", "Bar width", 0.02, 0.20, 0.005)
+        measure(form, "gd", "Bar depth", 0.03, 0.30, 0.01)
+
+        def combo(key, label_, items, tip=""):
+            c = QComboBox()
+            for value, text in items:
+                c.addItem(tr(text), value)
+            c.setCurrentIndex(max(0, c.findData(el.get(key))))
+            c.currentIndexChanged.connect(self._sync)
+            if tip:
+                c.setToolTip(tip)
+            lab = QLabel(label_)
+            form.addRow(lab, c)
+            self.rows[key] = lab
+            setattr(self, f"f_{key}", c)
+            return c
+        names = {"dark": "Dark grey", "black": "Black", "silver": "Silver",
+                 "white": "White", "bronze": "Bronze", "blue": "Blue",
+                 "clear": "Clear", "green": "Green", "grey": "Grey",
+                 "frosted": "Frosted"}
+        combo("gfc", "Frame", [(k, names.get(k, k)) for k in CW.FRAMES])
+        combo("ggc", "Glass", [(k, names.get(k, k)) for k in CW.GLASSES])
+        combo("gon", "Glass on", [("all", "Every slope"),
+                                  ("a", "One side"),
+                                  ("b", "The other side")],
+              "On a roof of two slopes: glass on one side only, opaque "
+              "panels on the other (a north light, a workshop's roof)")
+        combo("gop", "Opaque panels", [("none", "None"),
+                                       ("eaves", "A band at the eaves"),
+                                       ("ridge", "A band at the ridge"),
+                                       ("rows", "Every other row")],
+              "Some panes opaque panels instead of glass")
+        measure(form, "gob", "Band", 0.2, 6.0, 0.05)
+        combo("gopc", "Panels", [(k, names.get(k, k)) for k in CW.BANDS
+                                 if CW.BANDS[k] is not None])
+        combo("gend", "End walls", [("wall", "Wall"), ("glass", "Glass"),
+                                    ("open", "Open")],
+              "A gable's triangles, a shed's ends and high wall, a "
+              "butterfly's V: wall, glass with the same grid, or open")
+        # the grid a PATTERN (Tools ▸ Patterns with the roof selected)
+        self.pat_note = L.hint("")
+        form.addRow(QLabel(""), self.pat_note)
+        self.f_nopat = QPushButton("Rectangular grid again")
+        self.f_nopat.setObjectName("axqChip")
+        self.f_nopat.setCheckable(True)
+        self.f_nopat.setToolTip("Takes the pattern away: the bars a "
+                                "rectangular grid again")
+        self.f_nopat.toggled.connect(self._sync)
+        form.addRow("", self.f_nopat)
+        self.f_cover.currentIndexChanged.connect(self._sync)
+        gl.addWidget(fold)
+        self.fold_cover = fold
+        self.GLASS_ROWS = ("ga", "gu", "gw", "gd", "gfc", "ggc", "gon",
+                           "gop", "gob", "gopc", "gend")
+
+    # ---- a TOWER's (T, 09/12/2026 — rooftower.py) -------------------------
+    def _tower_fold(self, gl, el: dict) -> None:
+        """«Tower»: its form (cone, bell, dome), smooth or faceted, its
+        finial."""
+        from . import look as L
+        from . import rooftower as RT
+        fold = L.Fold("Tower", "roof.tower")
+        form = fold.form()
+        self.f_tform = L.Chips()
+        for v, text in (("cone", "Cone"), ("bell", "Bell"), ("dome", "Dome")):
+            self.f_tform.addItem(text, v)
+        self.f_tform.setCurrentIndex(max(0, self.f_tform.findData(
+            RT.form(el))))
+        self.f_tform.setToolTip(tr(
+            "Cone: straight to its tip. Bell: its sides curved in, flaring "
+            "out at the eaves. Dome: round over the top"))
+        self.f_tform.currentIndexChanged.connect(self._sync)
+        form.addRow(tr("Form"), self.f_tform)
+        self.rows["tform"] = form.labelForField(self.f_tform)
+        self.f_tsides = L.Chips()
+        for v, text in ((0, "Smooth"), (6, "6"), (8, "8"), (12, "12"),
+                        (16, "16")):
+            self.f_tsides.addItem(text, v)
+        self.f_tsides.setCurrentIndex(max(0, self.f_tsides.findData(
+            RT.sides(el) if el.get("kind") == RT.KIND
+            else int(el.get("tsides", 0) or 0))))
+        self.f_tsides.setToolTip(tr(
+            "Smooth: round, one surface. 6 to 16: faceted, its hips drawn "
+            "— standing round the round wall"))
+        self.f_tsides.currentIndexChanged.connect(self._sync)
+        form.addRow(tr("Sides"), self.f_tsides)
+        self.rows["tsides"] = form.labelForField(self.f_tsides)
+        self.f_tip = L.Chips()
+        for v, text in (("none", "None"), ("ball", "Ball"),
+                        ("spike", "Spike")):
+            self.f_tip.addItem(text, v)
+        self.f_tip.setCurrentIndex(max(0, self.f_tip.findData(RT.tip(el))))
+        self.f_tip.setToolTip(tr("What stands on its tip"))
+        self.f_tip.currentIndexChanged.connect(self._sync)
+        form.addRow(tr("Finial"), self.f_tip)
+        gl.addWidget(fold)
+        self.fold_tower = fold
+
+    def _tower_sync(self, e: dict) -> None:
+        on = e["kind"] == "tower"
+        self.fold_tower.setVisible(on)
+        if not on:
+            return
+        dome = self.f_tform.currentData() == "dome"
+        self.f_tsides.setVisible(not dome)
+        if self.rows.get("tsides") is not None:
+            self.rows["tsides"].setVisible(not dome)
+        n = int(self.f_tsides.currentData() or 0)
+        self.fold_tower.set_pick(" · ".join(
+            [tr(self.f_tform.currentText())]
+            + ([] if dome else [tr("Smooth") if not n
+                                else tr("{n} sides", n=n)])))
+
+    # ---- a PROFILE roof's section (R3, 06/12/2026 — roofprofile.py) -------
+    def _profile_fold(self, gl, el: dict) -> None:
+        """«Profile»: its bays, its end walls and each slope's covering —
+        the section itself is drawn by its grips."""
+        from PySide6.QtWidgets import QSpinBox, QWidget
+        from . import look as L
+        from . import roofprofile as RPF
+        fold = L.Fold("Profile", "roof.profile")
+        # on its title, not a line in it (06/12: every line has its price)
+        fold.arrow.parentWidget().setToolTip(tr(
+            "Its section: drag the round grips at its end. A right-click on "
+            "a slope splits it, merges it, glazes it"))
+        form = fold.form()
+        self.f_rep = QSpinBox()
+        self.f_rep.setRange(1, RPF.MAX_REP)
+        self.f_rep.setValue(int(el.get("rep", 1) or 1))
+        self.f_rep.setToolTip(tr("The section side by side this many times, "
+                                 "across the roof — each as wide"))
+        self.f_rep.valueChanged.connect(self._sync)
+        form.addRow(tr("Bays"), self.f_rep)
+        self.f_pend = L.Chips()
+        for v, text in (("wall", "Wall"), ("glass", "Glass"),
+                        ("open", "Open")):
+            self.f_pend.addItem(text, v)
+        self.f_pend.setCurrentIndex(max(0, self.f_pend.findData(
+            el.get("pend", "wall"))))
+        self.f_pend.setToolTip(tr("Under the section at both ends: wall, "
+                                  "glass with the same grid, or open"))
+        self.f_pend.currentIndexChanged.connect(self._sync)
+        form.addRow(tr("End walls"), self.f_pend)
+        # each slope of a bay: Solid / Glass / Panels (as many as it has)
+        from PySide6.QtWidgets import QFormLayout
+        self.pcov_box = QWidget()
+        self.pcov_form = QFormLayout(self.pcov_box)
+        self.pcov_form.setContentsMargins(0, 0, 0, 0)
+        form.addRow(self.pcov_box)
+        self.f_pcov = []
+        self._pcov_n = -1
+        gl.addWidget(fold)
+        self.fold_prof = fold
+
+    def _profile_now(self, e: dict, was: str | None = None) -> dict:
+        """Its profile as this window has it: a roof turned «Profile» here
+        takes the section it had."""
+        from . import roofprofile as RPF
+        was = self.el["kind"] if was is None else was
+        if e["kind"] == RPF.KIND and was != RPF.KIND and self.el.get(
+                "corners"):
+            e.update(RPF.from_roof(dict(self.el)))
+        return e
+
+    def _profile_sync(self, e: dict) -> None:
+        from PySide6.QtWidgets import QComboBox
+        from . import roofprofile as RPF
+        on = e["kind"] == RPF.KIND
+        self.fold_prof.setVisible(on)
+        pt = getattr(self, "pshape", None)
+        if pt is not None:
+            self.tabs.bar.setTabVisible(self.pshape_tab, on)
+            if on:
+                pt.follow(e)
+        if not on:
+            return
+        n = len(e.get("prof") or RPF.DEFAULT) - 1
+        cov = list(e.get("pcov") or []) + ["solid"] * n
+        if n != self._pcov_n:                   # its slopes: one row each
+            while self.pcov_form.rowCount():
+                self.pcov_form.removeRow(0)
+            self.f_pcov = []
+            for s in range(n):
+                c = QComboBox()
+                for v, text in (("solid", "Solid"), ("glass", "Glass"),
+                                ("panel", "Opaque panels")):
+                    c.addItem(tr(text), v)
+                c.setCurrentIndex(max(0, c.findData(cov[s])))
+                c.currentIndexChanged.connect(self._sync)
+                self.pcov_form.addRow(tr("Slope {n}", n=s + 1), c)
+                self.f_pcov.append(c)
+            self._pcov_n = n
+            for w in (self.f_rep, self.f_pend):
+                w.blockSignals(True)
+            self.f_rep.setValue(int(e.get("rep", 1) or 1))
+            self.f_pend.setCurrentIndex(max(0, self.f_pend.findData(
+                e.get("pend", "wall"))))
+            for w in (self.f_rep, self.f_pend):
+                w.blockSignals(False)
+        glass = sum(1 for c in cov[:n] if c == "glass")
+        self.fold_prof.set_pick(
+            tr("{n} slopes", n=n) + (f" × {int(e.get('rep', 1))}"
+                                     if int(e.get("rep", 1)) > 1 else "")
+            + (" · " + tr("{n} glass", n=glass) if glass else ""))
+
+    def _profile_record(self, e: dict, was: str) -> None:
+        from . import roofprofile as RPF
+        if e["kind"] != RPF.KIND:
+            for key in ("prof", "rep", "pcov", "pend", "pax", "pbend"):
+                e.pop(key, None)
+            return
+        self._profile_now(e, was)
+        pt = getattr(self, "pshape", None)
+        if pt is not None:                 # its Shape tab's section
+            got = dict(pt.apply(e))       # (a copy: it may be ``e`` itself)
+            e.clear()
+            e.update(got)
+        if self._pcov_n < 0:
+            return              # (its rows not made yet: as it came)
+        # (its rows made from this very section: what they say)
+        e["rep"] = int(self.f_rep.value())
+        pend = self.f_pend.currentData()
+        if pend in ("glass", "open"):
+            e["pend"] = pend
+        else:
+            e.pop("pend", None)
+        n = len(e.get("prof") or RPF.DEFAULT) - 1
+        if len(self.f_pcov) == n:
+            cov = [c.currentData() for c in self.f_pcov]
+            if any(c != "solid" for c in cov):
+                e["pcov"] = cov
+            else:
+                e.pop("pcov", None)
+
+    # ---- its OPENINGS and ROOF WINDOWS (R1, 05/12/2026 — roofcut.py) -------
+    CUT_NAMES = {"dark": "Dark grey", "black": "Black", "silver": "Silver",
+                 "white": "White", "bronze": "Bronze", "blue": "Blue",
+                 "clear": "Clear", "green": "Green", "grey": "Grey",
+                 "frosted": "Frosted"}
+
+    def _cuts_fold(self, gl, el: dict, measure) -> None:
+        """«Openings & roof windows» — only on a roof that has some (they
+        are drawn with the roof bar's «Opening» / «Roof window»): what
+        fills the openings and their curb, each roof window's size and
+        colours, and taking them away."""
+        from PySide6.QtWidgets import QComboBox, QPushButton, QWidget
+        from . import curtain as CW
+        from . import look as L
+        from . import roofcut as RC
+        self.fold_cuts = None
+        holes, wins = el.get("holes") or [], el.get("rwin") or []
+        if not holes and not wins:
+            return
+        fold = L.Fold("Openings & roof windows", "roof.cuts")
+        form = fold.form()
+        # on its title, not a line in it (06/12: every line has its price)
+        fold.arrow.parentWidget().setToolTip(tr(
+            "Draw more with the roof bar's «Opening» or «Roof window»"))
+        names = self.CUT_NAMES
+
+        def combo(items, value, tip=""):
+            c = QComboBox()
+            for v, text in items:
+                c.addItem(tr(text), v)
+            c.setCurrentIndex(max(0, c.findData(value)))
+            c.currentIndexChanged.connect(self._sync)
+            if tip:
+                c.setToolTip(tr(tip))
+            return c
+        if holes:
+            for k, v in RC.DEFAULTS.items():
+                el.setdefault(k, v)
+            self.f_hfill = combo((("open", "Open"), ("flat", "Flat glass"),
+                                  ("dome", "Glass dome"),
+                                  ("pyramid", "Glass pyramid")),
+                                 el.get("hfill"),
+                                 "What closes the openings: nothing (a light "
+                                 "well, a chimney's way), a flat glass, a "
+                                 "dome or a pyramid of glass")
+            lab = QLabel(tr("Openings ({n})", n=len(holes)))
+            form.addRow(lab, self.f_hfill)
+            measure(form, "hcurb", "Upstand", 0.0, 1.0, 0.05)
+            self.rows["hcurb"].setToolTip(tr(
+                "An upstand round each opening, over the roof (0 = none) — "
+                "a flat roof's skylight sits on one"))
+            self.f_hfc = combo([(k, names.get(k, k)) for k in CW.FRAMES],
+                               el.get("hfc"))
+            self.rows["hfc"] = QLabel(tr("Frame"))
+            form.addRow(self.rows["hfc"], self.f_hfc)
+            self.f_hgc = combo([(k, names.get(k, k)) for k in CW.GLASSES],
+                               el.get("hgc"))
+            self.rows["hgc"] = QLabel(tr("Glass"))
+            form.addRow(self.rows["hgc"], self.f_hgc)
+            self.f_hdel = QPushButton(tr("Close the openings"))
+            self.f_hdel.setObjectName("axqChip")
+            self.f_hdel.setCheckable(True)
+            self.f_hdel.setToolTip(tr("Takes every opening of this roof "
+                                      "away: the roof whole again"))
+            self.f_hdel.toggled.connect(self._sync)
+            form.addRow("", self.f_hdel)
+        self.f_win = []
+        if wins:
+            from PySide6.QtWidgets import QHBoxLayout
+            sizes = [((w, ln), f"{round(w * 100)} × {round(ln * 100)} cm")
+                     for w, ln in RC.WINDOW_SIZES]
+            for i, w in enumerate(wins):
+                here = (w["w"], w["l"])
+                known = any(abs(here[0] - s[0][0]) < 1e-4
+                            and abs(here[1] - s[0][1]) < 1e-4 for s in sizes)
+                its = sizes if known else [
+                    (here, f"{round(here[0] * 100)} × "
+                           f"{round(here[1] * 100)} cm")] + sizes
+                c_size = QComboBox()
+                for v, text in its:
+                    c_size.addItem(text, v)
+                c_size.setCurrentIndex(next(
+                    (j for j, (v, _t) in enumerate(its)
+                     if abs(v[0] - here[0]) < 1e-4
+                     and abs(v[1] - here[1]) < 1e-4), 0))
+                c_size.setToolTip(tr("Width along the eaves × length up the "
+                                     "slope — the market's sizes"))
+                c_size.currentIndexChanged.connect(self._sync)
+                rm = QPushButton(tr("Remove"))
+                rm.setObjectName("axqChip")
+                rm.setCheckable(True)
+                rm.toggled.connect(self._sync)
+                row = QWidget()
+                hb = QHBoxLayout(row)
+                hb.setContentsMargins(0, 0, 0, 0)
+                # (the column is wider than it shows — the type cards: a
+                # combo stretched to it pushed «Remove» out of sight)
+                c_size.setMinimumWidth(150)
+                c_size.setMaximumWidth(220)
+                hb.addWidget(c_size)
+                hb.addWidget(rm)
+                hb.addStretch(1)
+                form.addRow(QLabel(tr("Roof window {n}", n=i + 1)), row)
+                self.f_win.append((c_size, rm))
+            # their colours: one for all of them (as the openings')
+            self.f_wfc = combo([(k, names.get(k, k)) for k in CW.FRAMES],
+                               wins[0].get("fc"), "The roof windows' frame")
+            self.rows["wfc"] = QLabel(tr("Windows' frame"))
+            form.addRow(self.rows["wfc"], self.f_wfc)
+            self.f_wgc = combo([(k, names.get(k, k)) for k in CW.GLASSES],
+                               wins[0].get("gc"), "The roof windows' glass")
+            self.rows["wgc"] = QLabel(tr("Windows' glass"))
+            form.addRow(self.rows["wgc"], self.f_wgc)
+        gl.addWidget(fold)
+        self.fold_cuts = fold
+
+    def _cuts_sync(self, e: dict) -> None:
+        if getattr(self, "fold_cuts", None) is None:
+            return
+        bits = []
+        if hasattr(self, "f_hdel"):
+            gone = self.f_hdel.isChecked()
+            for key in ("hcurb",):
+                self.fields[key].setEnabled(not gone)
+            for w in (self.f_hfill, self.f_hfc, self.f_hgc):
+                w.setEnabled(not gone)
+            glass = self.f_hfill.currentData() != "open" and not gone
+            for key, w in (("hfc", self.f_hfc), ("hgc", self.f_hgc)):
+                w.setVisible(glass)
+                self.rows[key].setVisible(glass)
+            if not gone:
+                bits.append(tr("{n} openings", n=len(e.get("holes") or [])))
+        n = sum(1 for _c, rm in self.f_win if not rm.isChecked())
+        for c_size, rm in self.f_win:
+            c_size.setEnabled(not rm.isChecked())
+        if self.f_win:
+            for key in ("wfc", "wgc"):
+                getattr(self, f"f_{key}").setEnabled(n > 0)
+        if n:
+            bits.append(tr("{n} roof windows", n=n))
+        self.fold_cuts.set_pick(" · ".join(bits) or tr("none"))
+
+    def _cuts_record(self, e: dict) -> None:
+        """The openings' and roof windows' keys as the fold says."""
+        from . import roofcut as RC
+        if getattr(self, "fold_cuts", None) is None:
+            return
+        if hasattr(self, "f_hdel"):
+            if self.f_hdel.isChecked():
+                for k in ("holes", "hfill", "hcurb", "hfc", "hgc"):
+                    e.pop(k, None)
+            else:
+                e["hfill"] = self.f_hfill.currentData()
+                e["hfc"] = self.f_hfc.currentData()
+                e["hgc"] = self.f_hgc.currentData()
+        wins = []
+        for w, (c_size, rm) in zip(self.el.get("rwin") or [], self.f_win):
+            if rm.isChecked():
+                continue
+            ww, ll = c_size.currentData()
+            wins.append(dict(w, w=ww, l=ll, fc=self.f_wfc.currentData(),
+                             gc=self.f_wgc.currentData()))
+        if wins:
+            e["rwin"] = wins
+        else:
+            e.pop("rwin", None)
+        e.update({k: v for k, v in RC.clean(e).items()})
+
+    # ---- its CHIMNEYS (R5 lot 2, 07/12/2026 — roofchim.py) -----------------
+    def _chim_fold(self, gl, el: dict) -> None:
+        """«Chimneys» — only on a roof that has some (clicked on its slopes
+        with the roof bar's «Chimney»): each one's kind and size and
+        «Remove»; their cap, their top (Auto: the market's rule) and how
+        far down they go, one for all of them."""
+        from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QPushButton,
+                                       QWidget)
+        from . import look as L
+        from . import roofchim as CH
+        self.fold_chim = None
+        chims = el.get("chim") or []
+        if not chims:
+            return
+        fold = L.Fold("Chimneys", "roof.chim")
+        form = fold.form()
+        fold.arrow.parentWidget().setToolTip(tr(
+            "Put more with the roof bar's «Chimney»"))
+
+        def combo(items, value, tip=""):
+            c = QComboBox()
+            for v, text in items:
+                c.addItem(tr(text), v)
+            c.setCurrentIndex(max(0, c.findData(value)))
+            c.currentIndexChanged.connect(self._sync)
+            if tip:
+                c.setToolTip(tr(tip))
+            return c
+        sizes = [(("masonry", w, d), tr("Masonry {s} cm", s=f"{round(w * 100)}"
+                                        f" × {round(d * 100)}"))
+                 for w, d in CH.MASONRY_SIZES] + \
+                [(("metal", v, v), tr("Metal flue {s} cm",
+                                      s=f"⌀{round(v * 100)}"))
+                 for v in CH.FLUE_SIZES]
+        self.f_chim = []
+        for i, c in enumerate(chims):
+            here = (c.get("k", "masonry"), float(c["w"]), float(c["d"]))
+            known = any(v[0] == here[0] and abs(v[1] - here[1]) < 1e-4
+                        and abs(v[2] - here[2]) < 1e-4 for v, _t in sizes)
+            its = sizes if known else [(here, tr(
+                "Metal flue {s} cm" if here[0] == "metal"
+                else "Masonry {s} cm", s=CH.label(c)))] + sizes
+            c_size = QComboBox()
+            for v, text in its:
+                c_size.addItem(text, v)
+            c_size.setCurrentIndex(next(
+                (j for j, (v, _t) in enumerate(its) if v[0] == here[0]
+                 and abs(v[1] - here[1]) < 1e-4
+                 and abs(v[2] - here[2]) < 1e-4), 0))
+            c_size.setToolTip(tr("A masonry shaft (width along the eaves × "
+                                 "depth) or a steel flue (⌀)"))
+            c_size.currentIndexChanged.connect(self._sync)
+            rm = QPushButton(tr("Remove"))
+            rm.setObjectName("axqChip")
+            rm.setCheckable(True)
+            rm.toggled.connect(self._sync)
+            row = QWidget()
+            hb = QHBoxLayout(row)
+            hb.setContentsMargins(0, 0, 0, 0)
+            c_size.setMinimumWidth(150)
+            c_size.setMaximumWidth(220)
+            hb.addWidget(c_size)
+            hb.addWidget(rm)
+            hb.addStretch(1)
+            form.addRow(QLabel(tr("Chimney {n}", n=i + 1)), row)
+            self.f_chim.append((c_size, rm))
+        first = chims[0]
+        self.f_chcap = combo((("none", "None"), ("slab", "Slab"),
+                              ("hood", "Hood")), first.get("cap", "slab"),
+                             "Over a masonry one's flue: nothing, a concrete "
+                             "slab on four piers, or a little hood of two "
+                             "slopes — a metal flue has its cone")
+        self.rows["chcap"] = QLabel(tr("Cap"))
+        form.addRow(self.rows["chcap"], self.f_chcap)
+        self.f_chtop = combo((("auto", "Auto"), ("typed", "Typed")),
+                             "auto" if first.get("top") is None else "typed",
+                             "Auto: 60 cm over the highest point of the "
+                             "roof within 3 m of it (the market's rule). "
+                             "Typed: that high over where it comes out")
+        form.addRow(QLabel(tr("Top")), self.f_chtop)
+        self.f_chup = L.Measure(float(first.get("top") or 1.0),
+                                *CH.TOP_RANGE, 0.05, " m")
+        self.f_chup.valueChanged.connect(self._sync)
+        self.rows["chup"] = QLabel(tr("Over the roof"))
+        form.addRow(self.rows["chup"], self.f_chup)
+        self.f_chdown = combo((("floor", "The level's floor"),
+                               ("roof", "The roof")),
+                              first.get("down", "floor"),
+                              "Its foot: on the level's floor (from its "
+                              "fireplace up), or just under the roof (a "
+                              "stack only)")
+        form.addRow(QLabel(tr("Down to")), self.f_chdown)
+        self._chim_was = self._chim_shared()
+        gl.addWidget(fold)
+        self.fold_chim = fold
+
+    def _chim_shared(self) -> tuple:
+        """The fold's shared fields: (cap, Auto / Typed, over the roof,
+        down to)."""
+        return (self.f_chcap.currentData(), self.f_chtop.currentData(),
+                round(self.f_chup.value(), 4), self.f_chdown.currentData())
+
+    def _chim_sync(self, e: dict) -> None:
+        if getattr(self, "fold_chim", None) is None:
+            return
+        n = sum(1 for _c, rm in self.f_chim if not rm.isChecked())
+        for c_size, rm in self.f_chim:
+            c_size.setEnabled(not rm.isChecked())
+        masonry = any(not rm.isChecked() and c_size.currentData()[0]
+                      == "masonry" for c_size, rm in self.f_chim)
+        self.f_chcap.setVisible(masonry)
+        self.rows["chcap"].setVisible(masonry)
+        typed = self.f_chtop.currentData() == "typed"
+        self.f_chup.setVisible(typed)
+        self.rows["chup"].setVisible(typed)
+        for w in (self.f_chcap, self.f_chtop, self.f_chup, self.f_chdown):
+            w.setEnabled(n > 0)
+        self.fold_chim.set_pick(tr("{n} chimneys", n=n) if n else tr("none"))
+
+    def _chim_record(self, e: dict) -> None:
+        """The chimneys as the fold says (each one's kind and size; their
+        cap, top and foot one for all)."""
+        from . import roofchim as CH
+        if getattr(self, "fold_chim", None) is None:
+            return
+        top = round(self.f_chup.value(), 4) \
+            if self.f_chtop.currentData() == "typed" else None
+        # (one for all of them, shown as the first's: each one keeps its
+        # own until it is changed here — an OK alone changes none)
+        now, was = self._chim_shared(), self._chim_was
+        out = []
+        for c, (c_size, rm) in zip(self.el.get("chim") or [], self.f_chim):
+            if rm.isChecked():
+                continue
+            k, w, d = c_size.currentData()
+            got = dict(c, k=k, w=w, d=d)
+            if now[0] != was[0]:
+                got["cap"] = now[0]
+            if now[3] != was[3]:
+                got["down"] = now[3]
+            if now[1:3] != was[1:3]:
+                got.pop("top", None)
+                if top is not None:
+                    got["top"] = top
+            out.append(got)
+        out = CH.clean(out)
+        if out:
+            e["chim"] = out
+        else:
+            e.pop("chim", None)
+
+    # ---- its DORMERS (R5 lot 3, 07/12/2026 — roofdormer.py) -----------------
+    def _dorm_fold(self, gl, el: dict) -> None:
+        """«Dormers» — only on a roof that has some (clicked on its slopes
+        with the roof bar's «Dormer»): each one's roof, its width and
+        «Remove»; their front over the roof, one for all of them (its
+        window: the library's — clicked again with «Dormer»)."""
+        from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QPushButton,
+                                       QWidget)
+        from . import look as L
+        from . import roofdormer as DM
+        self.fold_dorm = None
+        dorms = el.get("dorm") or []
+        if not dorms:
+            return
+        fold = L.Fold("Dormers", "roof.dorm")
+        form = fold.form()
+        fold.arrow.parentWidget().setToolTip(tr(
+            "Put more with the roof bar's «Dormer» — clicked on a dormer, it "
+            "takes the bar's roof and width and the library's window"))
+        self.f_dorm = []
+        for i, d in enumerate(dorms):
+            c_kind = QComboBox()
+            for v, text in (("gable", "Gable"), ("shed", "Shed"),
+                            ("flat", "Flat")):
+                c_kind.addItem(tr(text), v)
+            c_kind.setCurrentIndex(max(0, c_kind.findData(d.get("k"))))
+            c_kind.setToolTip(tr("Its own roof: two slopes as the roof's, "
+                                 "one falling to its front, or flat"))
+            c_kind.currentIndexChanged.connect(self._sync)
+            c_w = QComboBox()
+            ws = list(DM.WIDTHS)
+            if not any(abs(v - float(d["w"])) < 1e-4 for v in ws):
+                ws = sorted(ws + [float(d["w"])])
+            for v in ws:
+                c_w.addItem(f"{round(v * 100)} cm", v)
+            c_w.setCurrentIndex(next((j for j, v in enumerate(ws)
+                                      if abs(v - float(d["w"])) < 1e-4), 0))
+            c_w.setToolTip(tr("Its width over its walls — never narrower "
+                              "than its window wants"))
+            c_w.currentIndexChanged.connect(self._sync)
+            rm = QPushButton(tr("Remove"))
+            rm.setObjectName("axqChip")
+            rm.setCheckable(True)
+            rm.toggled.connect(self._sync)
+            row = QWidget()
+            hb = QHBoxLayout(row)
+            hb.setContentsMargins(0, 0, 0, 0)
+            hb.addWidget(c_kind)
+            hb.addWidget(c_w)
+            hb.addWidget(rm)
+            hb.addStretch(1)
+            form.addRow(QLabel(tr("Dormer {n}", n=i + 1)), row)
+            self.f_dorm.append((c_kind, c_w, rm))
+        self.f_dmh = L.Measure(float(dorms[0]["h"]), *DM.H_RANGE, 0.05, " m")
+        self.f_dmh.setToolTip(tr(
+            "Its front, from the roof up to its eaves — its window keeps "
+            "its sill 20 cm over the roof and gets shorter if it must"))
+        self.f_dmh.valueChanged.connect(self._sync)
+        form.addRow(QLabel(tr("Front")), self.f_dmh)
+        self._dorm_was = round(self.f_dmh.value(), 4)
+        gl.addWidget(fold)
+        self.fold_dorm = fold
+
+    def _dorm_sync(self, e: dict) -> None:
+        if getattr(self, "fold_dorm", None) is None:
+            return
+        n = 0
+        for c_kind, c_w, rm in self.f_dorm:
+            c_kind.setEnabled(not rm.isChecked())
+            c_w.setEnabled(not rm.isChecked())
+            n += not rm.isChecked()
+        self.f_dmh.setEnabled(n > 0)
+        self.fold_dorm.set_pick(tr("{n} dormers", n=n) if n else tr("none"))
+
+    def _dorm_record(self, e: dict) -> None:
+        """The dormers as the fold says (each one's roof and width; their
+        front one for all — only when changed here)."""
+        from . import roofdormer as DM
+        if getattr(self, "fold_dorm", None) is None:
+            return
+        h = round(self.f_dmh.value(), 4)
+        out = []
+        for d, (c_kind, c_w, rm) in zip(self.el.get("dorm") or [],
+                                        self.f_dorm):
+            if rm.isChecked():
+                continue
+            got = dict(d, k=c_kind.currentData(),
+                       w=DM.auto_w(d.get("win") or {}, c_w.currentData()))
+            if h != self._dorm_was:
+                got["h"] = h
+            out.append(got)
+        out = DM.clean(out)
+        if out:
+            e["dorm"] = out
+        else:
+            e.pop("dorm", None)
+
+    # ---- its SOLAR PANELS (R7 lot 1, 08/12/2026 — roofsolar.py) -----------
+    def _sol_fold(self, gl, el: dict) -> None:
+        """«Solar panels» — only on a roof that has some (clicked on its
+        slopes with the roof bar's «Solar»): each slope's number of panels
+        (Auto: as many as fit) and «Remove»; their watts, one for all
+        (only when changed here)."""
+        from PySide6.QtWidgets import QHBoxLayout, QPushButton, QSpinBox
+        from . import roofsolar as SO
+        from . import look as L
+        self.fold_sol = None
+        sols = el.get("sol") or []
+        if not sols:
+            return
+        fold = L.Fold("Solar panels", "roof.sol")
+        form = fold.form()
+        fold.arrow.parentWidget().setToolTip(tr(
+            "Put more with the roof bar's «Solar» — clicked on a slope that "
+            "has panels, they take the bar's size and mounting"))
+        self.f_sol = []
+        for i, it in enumerate(sols):
+            sp = QSpinBox()
+            sp.setRange(0, SO.N_RANGE[1])
+            sp.setSpecialValueText(tr("Auto"))
+            sp.setValue(int(it.get("n") or 0))
+            sp.setToolTip(tr("How many — Auto: as many as fit, 30 cm off "
+                             "the slope's edges; fewer: the ones nearest "
+                             "its middle"))
+            sp.valueChanged.connect(self._sync)
+            rm = QPushButton(tr("Remove"))
+            rm.setObjectName("axqChip")
+            rm.setCheckable(True)
+            rm.toggled.connect(self._sync)
+            row = QWidget()
+            hb = QHBoxLayout(row)
+            hb.setContentsMargins(0, 0, 0, 0)
+            hb.addWidget(sp)
+            hb.addWidget(rm)
+            hb.addStretch(1)
+            form.addRow(QLabel(tr("Slope {n} · {s} cm", n=i + 1,
+                                  s=SO.label(it))), row)
+            self.f_sol.append((sp, rm))
+        self.f_solw = QSpinBox()
+        self.f_solw.setRange(*SO.W_RANGE)
+        self.f_solw.setSingleStep(5)
+        self.f_solw.setSuffix(" W")
+        self.f_solw.setValue(int(sols[0].get("W", 0) or 0))
+        self.f_solw.setToolTip(tr("Each panel's peak power, from its data "
+                                  "sheet — the quantities give the kWp"))
+        self.f_solw.valueChanged.connect(self._sync)
+        form.addRow(QLabel(tr("Watts")), self.f_solw)
+        self._sol_was = self.f_solw.value()
+        # a FLAT roof's rows (R7 lot 2): their tilt on their frames — only
+        # there (a pitched slope's lie in it)
+        self.f_solt = None
+        tilted = [it for it in sols if "tilt" in it]
+        if tilted:
+            from .look import DecimalBox
+            self.f_solt = DecimalBox()
+            self.f_solt.setRange(*SO.TILT_RANGE)
+            self.f_solt.setDecimals(0)
+            self.f_solt.setSuffix("°")
+            self.f_solt.setValue(float(tilted[0]["tilt"]))
+            self.f_solt.setToolTip(tr(
+                "The rows' slope on their frames — steeper: more sun in "
+                "winter, and the rows further apart (twice their height)"))
+            self.f_solt.valueChanged.connect(self._sync)
+            form.addRow(QLabel(tr("Tilt")), self.f_solt)
+            self._solt_was = round(self.f_solt.value(), 1)
+        gl.addWidget(fold)
+        self.fold_sol = fold
+
+    def _sol_sync(self, e: dict) -> None:
+        if getattr(self, "fold_sol", None) is None:
+            return
+        n = 0
+        for sp, rm in self.f_sol:
+            sp.setEnabled(not rm.isChecked())
+            n += not rm.isChecked()
+        self.f_solw.setEnabled(n > 0)
+        if self.f_solt is not None:
+            self.f_solt.setEnabled(n > 0)
+        self.fold_sol.set_pick(tr("{n} slopes", n=n) if n else tr("none"))
+
+    def _sol_record(self, e: dict) -> None:
+        """The solar panels as the fold says (each slope's number; their
+        watts one for all — only when changed here)."""
+        from . import roofsolar as SO
+        if getattr(self, "fold_sol", None) is None:
+            return
+        w = self.f_solw.value()
+        tilt = None if self.f_solt is None else round(self.f_solt.value(),
+                                                      1)
+        out = []
+        for it, (sp, rm) in zip(self.el.get("sol") or [], self.f_sol):
+            if rm.isChecked():
+                continue
+            got = {k: v for k, v in it.items() if k != "n"}
+            if sp.value() > 0:
+                got["n"] = sp.value()
+            if w != self._sol_was:
+                got["W"] = w
+            if tilt is not None and "tilt" in got and \
+                    tilt != self._solt_was:
+                got["tilt"] = tilt
+            out.append(got)
+        out = SO.clean(out)
+        if out:
+            e["sol"] = out
+        else:
+            e.pop("sol", None)
+
+    def _drain_fold(self, gl, el: dict, measure) -> None:
+        """«Gutters & downpipes» (PLANO_TELHADOS_2 R6, 05/12/2026 — Pro):
+        a gutter along the eaves (none, half-round, box), its width and
+        fall; the downpipes (Auto, by hand, none) and their diameter. A
+        hidden roof, a flat one behind a parapet and a butterfly: their
+        downpipes only (they drain their own way)."""
+        from PySide6.QtWidgets import QComboBox
+        from . import edition
+        from . import look as L
+        from . import roofdrain as RD
+        self.fold_drain = None
+        if edition.lite():
+            return
+        fold = L.Fold("Gutters & downpipes", "roof.drain")
+        form = fold.form()
+
+        def combo(items, value, tip=""):
+            c = QComboBox()
+            for v, text in items:
+                c.addItem(tr(text), v)
+            c.setCurrentIndex(max(0, c.findData(value)))
+            c.currentIndexChanged.connect(self._sync)
+            if tip:
+                c.setToolTip(tr(tip))
+            return c
+        self.f_gtr = combo((("none", "None"), ("half", "Half-round"),
+                            ("box", "Box")), el.get("gtr", "none"),
+                           "Along every eave, mitred at the corners, its "
+                           "ends stopped")
+        self.rows["gtr"] = QLabel(tr("Gutter"))
+        form.addRow(self.rows["gtr"], self.f_gtr)
+        el.setdefault("gtw", RD.DEFAULTS["gtw"])
+        measure(form, "gtw", "Gutter width", *RD.GTW_RANGE, 0.005)
+        self.f_gtl = combo(((False, "Falls to the downpipes"),
+                            (True, "Level")), bool(el.get("gtl")),
+                           "0.5 % down to its downpipes — or level, if you "
+                           "would rather not see the fall")
+        self.rows["gtl"] = QLabel(tr("Fall"))
+        form.addRow(self.rows["gtl"], self.f_gtl)
+        hand = el.get("dpa") == "hand"
+        items = [("auto", "Auto")]
+        if hand:
+            items.append(("hand", tr("By hand ({n})",
+                                     n=len(el.get("dps") or []))))
+        items.append(("none", "None"))
+        # its tooltip says how this roof drains (_drain_sync): no line on
+        # the panel for it (06/12: every line there has its price)
+        self.f_dpa = combo(items, RD.dp_mode(el))
+        self.rows["dpa"] = QLabel(tr("Downpipes"))
+        form.addRow(self.rows["dpa"], self.f_dpa)
+        el.setdefault("dpd", RD.DEFAULTS["dpd"])
+        measure(form, "dpd", "Downpipe ⌀", *RD.DPD_RANGE, 0.005)
+        gl.addWidget(fold)
+        self.fold_drain = fold
+
+    def _drain_sync(self, e: dict) -> None:
+        from . import roofdrain as RD
+        if getattr(self, "fold_drain", None) is None:
+            return
+        dk = RD.drain_kind(e)
+        eave = dk == "eave"
+        self.f_dpa.setToolTip(tr({
+            "eave": "Auto: one every 10 m of gutter, at its ends and "
+                    "corners, down the wall to the ground (or onto a roof "
+                    "below)",
+            "hidden": "Its gutter is built in: downpipes through the "
+                      "parapet",
+            "parapet": "Behind its parapet: downpipes through it",
+            "valley": "It drains at its valley's ends: a downpipe "
+                      "there"}[dk]) + "\n" + tr(
+            "One more, or one less: the roof bar's «Gutters» — a click on "
+            "the gutter, or on a downpipe"))
+        gut = eave and self.f_gtr.currentData() != "none"
+        for key, w, on in (("gtr", self.f_gtr, eave),
+                           ("gtw", self.fields["gtw"], gut),
+                           ("gtl", self.f_gtl, gut)):
+            w.setVisible(on)
+            self.rows[key].setVisible(on)
+        pipes = gut or not eave
+        on = pipes and self.f_dpa.currentData() != "none"
+        for key, w, vis in (("dpa", self.f_dpa, pipes),
+                            ("dpd", self.fields["dpd"], on)):
+            w.setVisible(vis)
+            self.rows[key].setVisible(vis)
+        bits = []
+        if gut:
+            bits.append(self.f_gtr.currentText())
+        if on:
+            bits.append(tr("downpipes {m}", m=self.f_dpa.currentText()))
+        self.fold_drain.set_pick(" · ".join(bits) or tr("none"))
+
+    def _drain_record(self, e: dict) -> None:
+        """The gutters' and downpipes' keys as the fold says."""
+        from . import roofdrain as RD
+        if getattr(self, "fold_drain", None) is None:
+            return
+        d = {"gtw": e.get("gtw"), "dpd": e.get("dpd"),
+             "dps": self.el.get("dps") or []}
+        if RD.drain_kind(e) == "eave" and self.f_gtr.currentData() != "none":
+            d["gtr"] = self.f_gtr.currentData()
+            d["gtl"] = bool(self.f_gtl.currentData())
+        mode = self.f_dpa.currentData()
+        if d.get("gtr") or RD.drain_kind(e) != "eave":
+            if (mode != "none" or RD.drain_kind(e) == "eave"
+                    or "dpa" in self.el):
+                d["dpa"] = mode
+        for k in RD.KEYS:
+            e.pop(k, None)
+        e.update(RD.clean(d))
+
+    def _cover_sync(self, e: dict) -> None:
+        """The «Covering» fold's rows as the roof is now."""
+        from . import roof_any
+        from . import roofglass as RG
+        from . import roofprofile as RPF
+        k = e["kind"]
+        prof = k == RPF.KIND
+        # a profile roof: each slope's own covering is in «Profile» — here
+        # only the glass's settings, when a slope (or an end) is glass
+        lab = self.cover_form.labelForField(self.f_cover)
+        for w in (self.f_cover, lab):
+            if w is not None:
+                w.setVisible(not prof)
+        from . import roofmetal as RM
+        # each kind its own chips: glass where it can be glass, sheets
+        # where they go, «Mixed» only on a mixed roof (R3 lot 4)
+        can_glass = RG.why_not(e) is None
+        can_metal = k in RM.KINDS or k == "tower"    # (T: its seams)
+        mixed_now = bool(self.el.get("mslopes")) and k in RM.MIXED
+        for data, on in (("glass", can_glass), ("metal", can_metal),
+                         ("mixed", mixed_now)):
+            b = self.f_cover.button(self.f_cover.findData(data))
+            b.setVisible(on)
+            if not on and self.f_cover.currentData() == data:
+                self.f_cover.setCurrentIndex(0)
+        why = None if prof or can_glass or can_metal else RG.why_not(e)
+        if why:
+            self.f_cover.setCurrentIndex(0)
+        self.f_cover.setEnabled(why is None)
+        self.cover_why.setText(tr(why) if why else "")
+        self.cover_why.setVisible(bool(why))
+        glass = RPF.uses_glass(e) if prof else (
+            self.f_cover.currentData() == "glass" and can_glass)
+        metal = ("metal" in (e.get("pcov") or [])) if prof else (
+            self.f_cover.currentData() in ("metal", "mixed"))
+        ribs = metal and k != "tower"     # (a tower: its standing seams)
+        self.f_mribs.setVisible(ribs)
+        self.rows["mribs"].setVisible(ribs)
+        self.fold_cover.setVisible(glass or metal or not prof)
+        pat = RG._pattern(e) if glass and not self.f_nopat.isChecked() \
+            else None
+        rect = len(e["corners"]) == 4 and roof_any.is_rect(e["corners"])
+        two = k in ("gable", "butterfly") and rect
+        for key in self.GLASS_ROWS:
+            on = glass
+            if key in ("ga", "gu", "gop", "gob", "gopc"):
+                on = glass and pat is None
+            if key == "gon":
+                on = glass and two and not prof
+            if key == "gob":
+                on = on and self.f_gop.currentData() in ("eaves", "ridge")
+            if key == "gopc":
+                on = glass and (self.f_gop.currentData() != "none"
+                                or (two and self.f_gon.currentData() != "all"))
+            if key == "gend":
+                on = glass and rect and k in ("gable", "shed", "butterfly")
+            if key == "gopc" and prof:
+                on = glass and (self.f_gop.currentData() != "none"
+                                or "panel" in (e.get("pcov") or []))
+            w = self.fields.get(key) or getattr(self, f"f_{key}")
+            w.setVisible(on)
+            self.rows[key].setVisible(on)
+        if glass and pat is not None:
+            try:
+                from . import patterns as PT
+                name = (PT.get(pat["id"]) or {}).get("name", pat["id"])
+            except ImportError:
+                name = pat["id"]
+            self.pat_note.setText(tr("The grid: the pattern «{p}».", p=name))
+        elif glass:
+            self.pat_note.setText(tr(
+                "A pattern for the grid: Tools ▸ Patterns with this roof "
+                "selected, then a pattern's card."))
+        self.pat_note.setVisible(glass)
+        self.f_nopat.setVisible(glass and RG._pattern(self.el) is not None)
+        self.fold_cover.set_pick(
+            tr("Glass") if glass else
+            tr(self.f_cover.currentText()) if metal and not prof else
+            tr("Metal sheet") if metal else tr("Solid"))
+
     @staticmethod
     def _roof_heights(e: dict) -> str:
         """Where its top lands, at its own height: a Shed's high edge, a
@@ -4656,6 +5773,12 @@ class ElementDialog(QDialog):
             e["shape"] = self.f_section.currentData()
             e["height"] = "level" if self.f_hmode.currentIndex() == 0 \
                 else round(self.f_h.value(), 3)
+            f_on = getattr(self, "f_on", None)
+            if f_on is not None:            # (R5: on its level's roof)
+                if f_on.currentData() == "roof":
+                    e["on"] = "roof"
+                else:
+                    e.pop("on", None)
             if hasattr(self, "f_cbase"):
                 e["cbase"] = self.f_cbase.currentData()
                 e["ccap"] = self.f_ccap.currentData()
@@ -4675,6 +5798,13 @@ class ElementDialog(QDialog):
         if e["type"] == "roof":
             was = self.el["kind"]
             e["kind"] = self.f_kind.currentData()
+            if e["kind"] == "tower":            # (T — rooftower)
+                e["tform"] = self.f_tform.currentData()
+                e["tsides"] = int(self.f_tsides.currentData() or 0)
+                e["tip"] = self.f_tip.currentData()
+                if was != "tower":
+                    from . import structure as S
+                    e["corners"] = S.roof_corners(e["corners"], "tower")
             e["ridge"] = self.f_ridge.currentData()
             if getattr(self, "_is_l", False):
                 e["main"] = self.f_main.currentData()
@@ -4682,6 +5812,67 @@ class ElementDialog(QDialog):
             e["slopes"] = int(self.f_slopes.currentData())
             e["pauto"] = self.f_pauto.isChecked()
             e["zmode"] = self.f_zmode.currentData()
+            # its COVERING (R2, 05/12/2026): glass keeps its settings,
+            # solid none of them (roofglass.clean then gives {})
+            from . import roofglass as RG
+            self._profile_record(e, was)
+            from . import roofprofile as RPF
+            if e["kind"] == RPF.KIND:
+                # its glass settings with a slope / an end of glass
+                if RPF.uses_glass(e):
+                    e["cover"] = "glass"
+                    for key in ("gfc", "ggc", "gop", "gopc"):
+                        e[key] = getattr(self, f"f_{key}").currentData()
+                    if self.f_nopat.isChecked():
+                        e.pop("pattern", None)
+                else:
+                    e.pop("cover", None)
+                    for key in RG.KEYS:
+                        e.pop(key, None)
+                    e.pop("pattern", None)
+            elif self.f_cover.currentData() == "glass" \
+                    and RG.why_not(e) is None:
+                e["cover"] = "glass"
+                for key in ("gfc", "ggc", "gon", "gop", "gopc", "gend"):
+                    e[key] = getattr(self, f"f_{key}").currentData()
+                if self.f_nopat.isChecked():
+                    e.pop("pattern", None)
+            else:
+                e.pop("cover", None)
+                for key in RG.KEYS:
+                    e.pop(key, None)
+                e.pop("pattern", None)
+            # ON THE BEAMS (roofbeams, 09/12/2026): its ends where no wall
+            # stands — a glass roof's are its «End walls» above
+            if e["zmode"] == "beams":
+                if e.get("cover") != "glass":
+                    e["gend"] = self.f_bend.currentData()
+            else:
+                for key in ("zb", "bw", "ow"):
+                    e.pop(key, None)
+                if e.get("cover") != "glass":
+                    e.pop("gend", None)
+            # its METAL SHEETS (R3 lot 4): every slope, some (mixed — as
+            # the right-click left them), their real ribs
+            from . import roofmetal as RM
+            cd = self.f_cover.currentData()
+            if e["kind"] != RPF.KIND:
+                if cd == "metal" and e["kind"] in RM.KINDS:
+                    e["cover"] = "metal"
+                    e.pop("mslopes", None)
+                elif cd != "mixed" or e["kind"] not in RM.MIXED:
+                    e.pop("mslopes", None)
+            rb = self.f_mribs.currentData()
+            if RM.any_metal(e) and rb:
+                e["mribs"], e["msheet"] = True, rb
+            else:
+                e.pop("mribs", None)
+                e.pop("msheet", None)
+            self._cuts_record(e)
+            self._chim_record(e)
+            self._dorm_record(e)
+            self._sol_record(e)
+            self._drain_record(e)
             from . import roof_any
             rect_gable = e["kind"] == "gable" \
                 and roof_any.is_rect(e["corners"])

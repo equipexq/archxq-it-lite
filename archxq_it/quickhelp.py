@@ -140,6 +140,14 @@ QUICK: dict[str, tuple[str, tuple]] = {
         ("Gap", "its width on the right · drag its edges after"),
         ("Library «How»", "Draw: back to point by point"),
         ("Esc", "done"))),
+    "drapery": ("Curtains & blinds", (
+        ("Click", "a window or a door — plan or 3D"),
+        ("Click again", "on one with a curtain: it takes the new model"),
+        ("Goes on", "one window · whole wall · round the corner · the room"),
+        ("Library", "model, fabric, open, folds, sizes"),
+        ("Double-click", "a curtain: its window"),
+        ("Select", "a curtain: its arrows — size, height, opening"),
+        ("Esc", "done"))),
     "glazing": ("Grids", (
         ("Click", "an Opening (a void) — the grid fills it"),
         ("Click twice", "along a wall: the Opening is made there"),

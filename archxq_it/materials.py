@@ -28,6 +28,7 @@ import copy
 import json
 import os
 import queue
+import re
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -77,8 +78,20 @@ SLOTS = {
     # a «Pattern panel» (patternface.py, P3 D6): its border and pattern
     "panel": (("all", "Panel"),),
     "roof": (("cover", "Covering (tiles, sheets)"),
+             # (R3 lot 4: the slopes of METAL SHEETS — roofmetal.py)
+             ("metal", "Metal sheets"),
              ("parapet", "Parapet and gable walls"),
-             ("gutter", "Gutter"), ("slab", "Slab (flat, hidden)")),
+             ("gutter", "Gutter"), ("slab", "Slab (flat, hidden)"),
+             # its CHIMNEYS (R5 lot 2 — roofchim.py)
+             ("chimney", "Chimney"),
+             ("flue", "Chimney cap and flue"),
+             # its DORMERS' walls (R5 lot 3 — roofdormer.py; their roof is
+             # the roof's covering, their window keeps its own)
+             ("dormer", "Dormer walls"),
+             # its SOLAR PANELS (R7 lot 1 — roofsolar.py): their own dark
+             # glass and frames until one is chosen
+             ("solar", "Solar panels"),
+             ("solarframe", "Panel frames and rails")),
     # a door / window: each part its own (trim.py, his ask 2026-10-19 —
     # the glass keeps its own: see-through or opaque, in the library)
     "opening": (("frame", "Frame"), ("leaf", "Leaf (door, sash)"),
@@ -327,6 +340,18 @@ def slots(kind: str, el_id: str | None, doc: dict) -> list:
     """An element's parts (``_slots``) — and a wall built with a
     FOUNDATION under it (#32, raised.py): «Foundation», its own."""
     out = _slots(kind, el_id, doc)
+    if kind == "roof" and el_id:
+        r = next((e for e in doc.get("structure") or []
+                  if e.get("id") == el_id), None) or {}
+        if not r.get("chim"):
+            # its chimneys' parts only on a roof that has some (R5 lot 2)
+            out = [p for p in out if p[0] not in ("chimney", "flue")]
+        if not r.get("dorm"):
+            # … and its dormers' (R5 lot 3)
+            out = [p for p in out if p[0] != "dormer"]
+        if not r.get("sol"):
+            # … and its solar panels' (R7 lot 1)
+            out = [p for p in out if p[0] not in ("solar", "solarframe")]
     if kind == "wall" and el_id and founded(el_id, doc):
         out = list(out) + [("foundation", tr("Foundation"))]
     return out
@@ -368,6 +393,17 @@ def _slots(kind: str, el_id: str | None, doc: dict) -> list:
                   if d.get("id") == el_id), None) if el_id else None
         if not (d and d.get("water")):
             return SLOTS["dig"][:2]
+    if kind == "roof" and el_id:
+        # a CANOPY (R4 — canopy.py): the one part it is made of — its
+        # slab, its sheets, a pergola's timber (glass and steel: their
+        # own colours, in its window)
+        r = next((e for e in doc.get("structure") or []
+                  if e.get("id") == el_id), None)
+        if r is not None and r.get("kind") == "canopy":
+            return {"slab": [("slab", tr("Slab"))],
+                    "metal": [("metal", tr("Metal sheets"))],
+                    "slats": [("wood", tr("Timber"))]}.get(
+                        r.get("ccov") or "slab", [])
     if kind == "wall" and el_id:
         w = _wall(doc, el_id)
         g = _grid_of(w)
@@ -451,7 +487,9 @@ def _slots(kind: str, el_id: str | None, doc: dict) -> list:
                 if fr["fill"] == "insulation":
                     out.append(("fill", tr("Insulation")))
             return out + [p for p in SLOTS["roof"]
-                          if p[0] in ("parapet", "gutter")]
+                          if p[0] in ("parapet", "gutter", "chimney",
+                                      "flue", "dormer", "solar",
+                                      "solarframe")]
     if kind == "floor" and el_id:
         # a room's floor: its slab's layers ON the core, the same parts
         # (nothing chosen for the room: the slab's own)
@@ -564,6 +602,12 @@ def kind_of_id(doc: dict) -> dict:
         out[d["id"]] = "fill" if d.get("kind") == "fill" else "dig"
     for p in doc.get("pavings") or []:
         out[p["id"]] = "paving"
+    # doors and windows: each its OWN parts (his test, 12/12/2026 — a
+    # garage door's own texture was dropped at every read of the document,
+    # so only «for all» stuck: one door changed, the other followed)
+    for o in doc.get("openings") or []:
+        if o.get("id"):
+            out[o["id"]] = "opening"
     for w in doc.get("walls") or []:
         out[w["id"]] = "wall"
     rooms = doc.get("rooms") or []
@@ -866,8 +910,23 @@ def roof_part(color) -> str:
     faces are made fresh at every rebuild, before they are painted)."""
     from . import structure as S
     c = tuple(round(v, 3) for v in (color or ())[:3])
-    for part, ref in (("parapet", S.GABLE_COLOR), ("gutter", S.GUTTER_COLOR),
-                      ("slab", S.FLAT_COLOR)):
+    from .roofglass import part_colors
+    if c in part_colors():
+        # a GLASS roof's frame, glass, panels (R2, 05/12/2026): their own
+        # colours, the glass see-through — no material takes them
+        return "glazing"
+    from .canopy import WOOD_COLOR
+    from .roofchim import CAP_COLOR, MASONRY_COLOR
+    from .roofdormer import WALL_COLOR as DORMER_COLOR
+    from . import roofsolar as SO
+    for part, ref in (("chimney", MASONRY_COLOR), ("flue", CAP_COLOR),
+                      ("dormer", DORMER_COLOR),
+                      ("solar", SO.GLASS_COLOR),
+                      ("solarframe", SO.FRAME_COLOR),
+                      ("solarframe", SO.RAIL_COLOR),
+                      ("parapet", S.GABLE_COLOR), ("gutter", S.GUTTER_COLOR),
+                      ("slab", S.FLAT_COLOR), ("metal", S.METAL_COLOR),
+                      ("metal", S.METAL_RIB_COLOR), ("wood", WOOD_COLOR)):
         if c == tuple(round(v, 3) for v in ref[:3]):
             return part
     return "cover"
@@ -981,9 +1040,39 @@ DEFAULTS = {"stair": {"top": _EXPOSED, "side": _EXPOSED, "rail": _BRUSHED,
             # his own pick for every roof, 2026-10-09 (the hidden roof's
             # sheets keep SHEET_DEFAULT)
             "roof": {"cover": {"lib": "roof/roof_tiles_colonial.png"},
+                     # its metal sheets (R3 lot 4): corrugated, 76 mm
+                     "metal": {"lib": "roof/roof_corrugated.png",
+                               "sw": 0.6, "sh": 0.6},
                      "parapet": _PLASTER,
                      "gutter": {"lib": "metal/metal_brushed.png"},
-                     "slab": _SMOOTH}}
+                     "slab": _SMOOTH,
+                     # a pergola's timber (R4 — canopy.py)
+                     "wood": {"lib": "wood/oak.jpg"},
+                     # its chimneys (R5 lot 2 — roofchim.py)
+                     "chimney": {"lib": "brick/brick_red.png"},
+                     "flue": {"lib": "metal/metal_brushed.png"},
+                     # its dormers' walls (R5 lot 3 — roofdormer.py)
+                     "dormer": {"lib": "wall/white_roughcast.jpg"}}}
+
+
+def _rgb3(color) -> tuple | None:
+    return None if not color else tuple(round(v, 3) for v in color[:3])
+
+
+def _garage_colours(doc: dict, el_id) -> set | None:
+    """A GARAGE door's panels, slats and ribs are its LEAF (his test,
+    12/12/2026: a texture on a garage door's «Leaf» never reached it — its
+    panels were told apart as «frame»): their colours (structure's
+    GARAGE_FINISH, none of a frame's, a handle's or the trim's); None for
+    any other opening."""
+    if not el_id:
+        return None
+    o = next((x for x in doc.get("openings") or ()
+              if x.get("id") == el_id), None)
+    if o is None or o.get("op") != "garage":
+        return None
+    from .structure import GARAGE_FINISH
+    return {_rgb3(g) for g in GARAGE_FINISH.values()}
 
 
 def _is_water(color) -> bool:
@@ -1007,12 +1096,91 @@ def _is_sheet(color) -> bool:
         tuple(round(v, 3) for v in S.SHEET_COLOR[:3])
 
 
+#: an embedded copy's file: «<16 hex>-<the picture's own name>»
+_EMBEDDED = re.compile(r"^[0-9a-f]{16}-")
+#: one of ours the host numbered: «ArchXQ · Dark granite (12)»
+_NUMBERED = re.compile(r"^(" + re.escape(MAT_PREFIX) + r".+) \((\d+)\)$")
+
+
+def _picture(m):
+    t = getattr(m, "texture", None)
+    if not isinstance(t, dict):
+        return None
+    f = os.path.basename(str(t.get("path") or "").replace("\\", "/"))
+    return (_EMBEDDED.sub("", f.lower()),
+            round(float(t.get("sw") or 0.0), 4),
+            round(float(t.get("sh") or 0.0), 4))
+
+
+def same_look(a, b) -> bool:
+    """Whether two registry materials are the same ArchXQ material, the
+    place of its picture aside: the library's file or the embedded copy the
+    host keeps of it once the file is saved (19/12/2026)."""
+    try:
+        return (a.color == b.color and a.opacity == b.opacity
+                and _picture(a) == _picture(b))
+    except Exception:  # noqa: BLE001 — not ours to judge: different
+        return False
+
+
+def _used_names(scene) -> set:
+    """Every material name a face (or a group's own material) wears."""
+    used: set = set()
+
+    def mesh(m):
+        for f in getattr(m, "faces", None) or ():
+            n = f.attrs.get("mat")
+            if n:
+                used.add(n)
+
+    def walk(gs):
+        for g in gs or ():
+            mesh(getattr(g, "mesh", None))
+            own = getattr(g, "material", None)
+            if isinstance(own, dict) and own.get("name"):
+                used.add(own["name"])
+            walk(getattr(g, "children", None))
+
+    mesh(getattr(scene, "mesh", None))
+    walk(getattr(scene, "groups", None))
+    return used
+
+
+def tidy_registry(scene) -> int:
+    """(19/12/2026) The numbered copies of ArchXQ's materials the host made
+    each time a saved file was painted again («ArchXQ · Dark granite (2)…
+    (17)»): taken out of the registry when no face wears them and they are
+    the very material whose name they carry. Returns how many went."""
+    reg = getattr(scene, "materials", None)
+    if not isinstance(reg, dict):
+        return 0
+    numbered = [(n, m.group(1)) for n in list(reg)
+                for m in [_NUMBERED.match(n)] if m]
+    if not numbered:
+        return 0
+    used = _used_names(scene)
+    gone = 0
+    for name, base in numbered:
+        if name in used or base not in reg:
+            continue
+        if same_look(reg[base], reg[name]):
+            del reg[name]
+            gone += 1
+    return gone
+
+
 def paint(scene, group, kind: str, el_id: str | None, doc: dict) -> None:
     """Paint one rebuilt group with its element's materials (nothing
     chosen: its kind's ``DEFAULTS``, or as ArchXQ always drew it — and a
     hidden roof's sheets, with nothing chosen for the covering, are
     corrugated sheet: ``SHEET_DEFAULT``, his pick, 2026-10-09). Faces with
     a colour of their own (a door's glass, a frame) keep it."""
+    if kind == "drapery":
+        # a curtain's pieces: their colours stay; their NAMED materials go
+        # in the registry with their finish — cloth renders as cloth (C6)
+        from . import interior as IN
+        IN.register_looks(scene, group)
+        return
     if kind not in SLOTS:
         return
     from core.materials import Material, register
@@ -1084,8 +1252,15 @@ def paint(scene, group, kind: str, el_id: str | None, doc: dict) -> None:
     for name, a in list(made.values()) + ([sheet] if sheet else []):
         if isinstance(reg, dict):
             try:
-                register(reg, Material.from_dict(dict(
-                    {k: v for k, v in a.items() if k != "mat"}, name=name)))
+                mat = Material.from_dict(dict(
+                    {k: v for k, v in a.items() if k != "mat"}, name=name))
+                # already there with the same picture: kept as it is (the
+                # host saves a library picture as an embedded copy — its
+                # path changes — and took ours for another: «Dark granite
+                # (2)…(17)», one more each time the file was opened)
+                if name in reg and same_look(reg[name], mat):
+                    continue
+                register(reg, mat)
             except Exception:  # noqa: BLE001 — the paint matters, not the name
                 pass
     # FACE by face, even for a one-part element: a group's own material
@@ -1238,6 +1413,8 @@ def paint(scene, group, kind: str, el_id: str | None, doc: dict) -> None:
             if a is not None:
                 f.attrs.update(a[1])
         return
+    # (a garage door: its panels' colours, once — ``_garage_colours``)
+    garage = _garage_colours(doc, el_id) if kind == "opening" else None
     for f in group.mesh.faces:
         if kind == "wall" and _is_foundation(f.attrs.get("color")):
             a = made.get("foundation")      # (#32: its foundation)
@@ -1271,12 +1448,17 @@ def paint(scene, group, kind: str, el_id: str | None, doc: dict) -> None:
             # with a material takes it, the others (the glass) keep theirs
             from .trim import part_of_color
             part = part_of_color(f.attrs.get("color"))
+            if part == "frame" and garage is not None and _rgb3(
+                    f.attrs.get("color")) in garage:
+                part = "leaf"
             if part in made:
                 f.attrs.update(made[part][1])
             continue
         if keep_own and "color" in f.attrs and "mat" not in f.attrs:
             continue                              # its own (glass, frame)
         if kind == "roof":
+            if f.attrs.get("dwin"):
+                continue           # a dormer's window: its own colours
             part = roof_part(f.attrs.get("color"))
             if sheet and part == "cover" and _is_sheet(f.attrs.get("color")):
                 f.attrs.update(sheet[1])
@@ -1310,6 +1492,14 @@ def paint(scene, group, kind: str, el_id: str | None, doc: dict) -> None:
             if part is None:
                 n = f.normal() if callable(f.normal) else f.normal
                 part = part_of(kind, n.z())
+        if part in made and f.attrs.get("rib"):
+            # REAL RIBS (R3 lot 4): the sheets' material without its
+            # texture — the waves are built; a drawn wave over them beat
+            # into a moiré (seen live 06/12/2026)
+            f.attrs.update({k: v for k, v in made[part][1].items()
+                            if k != "texture"})
+            f.attrs.pop("texture", None)
+            continue
         if part in made:
             f.attrs.update(made[part][1])
 
@@ -1318,8 +1508,8 @@ def paint(scene, group, kind: str, el_id: str | None, doc: dict) -> None:
 def material_tab(kind: str, el_id: str | None, doc: dict):
     """The «Material» tab of an element's window — None when its kind has
     no materials yet."""
-    if kind not in SLOTS:
-        return None
+    if kind not in SLOTS or not slots(kind, el_id, doc):
+        return None             # (a glass canopy: its colours in its window)
     return MaterialTab(kind, el_id, doc)
 
 

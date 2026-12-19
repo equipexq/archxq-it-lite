@@ -1145,6 +1145,45 @@ GUIDES["guard"] = {
              ("Esc", "drop it / end the tool"), ("Ctrl+Z", "undo")],
 }
 
+GUIDES["interior"] = {
+    "what": "What belongs to the walls, ceilings and windows inside. First: "
+            "<b>curtains and blinds</b> — each one belongs to its window: "
+            "moved or resized, the curtain follows.",
+    "steps": [
+        ("Pick it", "Click <b>Interior</b> under «Building elements», then "
+         "<b>Curtains & blinds</b>: every model opens in a window."),
+        ("Put it up", "Click a window or a door, in the plan or in 3D: the "
+         "room's side, the ceiling, the floor and the walls beside are "
+         "found by themselves. Click the next ones; Esc ends it."),
+        ("The whole wall", "«Goes on», at the top of the strip: one window, "
+         "the whole wall — a curved one too —, round the corner, or every "
+         "window in the room at once."),
+        ("Another model", "Click a window that has a curtain already: it "
+         "takes the new model. A blind and curtains can share a window."),
+        ("A cornice", "Hung from the ceiling, it stops right under a "
+         "cornice. Off the wall enough to pass before it, it goes up to "
+         "the ceiling."),
+        ("Its arrows", "Select it: pull its ends, its top, its foot, how "
+         "open it is, how far off the wall."),
+        ("Change it", "Select it: the strip on the right has its fabric, "
+         "how open it is, its folds and sizes · double-click: its window."),
+    ],
+    # (C5, 18/12/2026: its drawings, its quantities, its IFC)
+    "tips": [
+        "On a <b>plan sheet</b> a curtain is drawn as its symbol — a clean "
+        "wave along its track, one for each cloth; a blind, a slim strip.",
+        "<b>Quantities</b>: <b>Curtains</b> and <b>Blinds</b> by model and "
+        "size (as built: its track, its drop), and each curtain's "
+        "<b>fabric</b> to order — its width times its folds.",
+        "<b>IFC</b>: each one goes as a shading device "
+        "(IfcShadingDevice).",
+        "Curtains and blinds are <b>Pro</b>: the Lite shows them and keeps "
+        "them in the file.",
+    ],
+    "keys": [("Esc", "end the tool"), ("Ctrl+Z", "undo")],
+}
+GUIDES["drapery"] = GUIDES["interior"]
+
 GUIDES["glazing"] = {
     "what": "<b>Squared glass</b>: a frame, a grid of muntins, a pane in "
             "every cell held by a glazing bead — an industrial window, an "
@@ -1493,7 +1532,7 @@ _PAGE_CSS = (
 #: the «Building elements» — a section of their own, apart from the phases
 BUILDING = {"ramp": "Ramp", "stair": "Stair", "guard": "Low wall",
             "glazing": "Grids", "block": "Block",
-            "surroundings": "Surroundings"}
+            "interior": "Interior", "surroundings": "Surroundings"}
 
 
 def _elements_of(element: str) -> tuple[str, list[str]]:

@@ -30,7 +30,41 @@ from PySide6.QtWidgets import (
 from . import icons
 from .style import CSS
 
-WIDTH = 250
+WIDTH = 250        # the narrowest it gets — it grows to its longest row
+MAX_WIDTH = 380    # past this a long name ends in «…» (the icons never go)
+
+
+class _Name(QLabel):
+    """A level's name: whole when it fits, else cut with «…» — a long name
+    (or feet and inches, or a level with a reference) pushed the row's
+    icons out of the strip, the eye last and unseen (#134, a Mac,
+    2026-12-18)."""
+
+    MIN = 48
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self._full = text
+
+    def _full_w(self) -> int:
+        m = self.contentsMargins()
+        return (self.fontMetrics().horizontalAdvance(self._full)
+                + 2 * self.margin() + m.left() + m.right() + 2)
+
+    def sizeHint(self) -> QSize:              # what it wants: the whole name
+        return QSize(self._full_w(), super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:       # what it can live with
+        return QSize(min(self.MIN, self._full_w()),
+                     super().minimumSizeHint().height())
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        t = self.fontMetrics().elidedText(self._full, Qt.ElideRight,
+                                          max(0, self.contentsRect().width()))
+        if t != self.text():
+            super().setText(t)
+        self.setToolTip(self._full if t != self._full else "")
 
 
 class _Row(QFrame):
@@ -74,7 +108,7 @@ class _Row(QFrame):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(6, 3, 3, 3)
         lay.setSpacing(4)
-        self.name = QLabel(row["name"])
+        self.name = _Name(row["name"])
         self.name.setProperty("axq", "lvname")
         self.name.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         lay.addWidget(self.name, 1)
@@ -293,3 +327,28 @@ class LevelStrip(QFrame):
         need = (max(self.body.sizeHint().height(), rows_h) + head + m.top()
                 + m.bottom() + self.layout().spacing() + 4)
         self.setFixedHeight(max(80, min(need, self.max_height)))
+        self._fit_width(ws, scrolls=need > self.max_height)
+
+    def _fit_width(self, ws, scrolls: bool) -> None:
+        """As wide as its longest row, WIDTH at least: the strip was a fixed
+        250 px and a row that did not fit lost its icons on the right, the
+        eye first (#134: feet and inches, a reference, a Mac's font). Up to
+        MAX_WIDTH a name shows whole; past it, it ends in «…» — the icons
+        always stay."""
+        m = self.layout().contentsMargins()
+        side = m.left() + m.right()
+        rows = [w for w in ws if w is not None]
+        want = max([w.sizeHint().width() for w in rows] + [0])
+        floor = max([w.minimumSizeHint().width() for w in rows] + [0])
+        body = max(floor, min(want, MAX_WIDTH - side - 2))
+        if scrolls:
+            body += self.scroll.verticalScrollBar().sizeHint().width()
+        head = self.layout().itemAt(0).sizeHint().width()
+        w = max(WIDTH, head + side, body + side + 2)
+        if w != self.width():
+            self.setFixedWidth(w)
+            # its place on the right edge is the owner's: move it there again
+            relayout = getattr(self.owner, "layout_floating", None)
+            if relayout is not None:
+                from PySide6.QtCore import QTimer
+                QTimer.singleShot(0, relayout)

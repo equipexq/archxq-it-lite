@@ -1419,6 +1419,21 @@ def make(doc: dict, elevations, sheet: dict, style: dict,
                 if kept:
                     line(f"dig:{d['id']}:{j}:{i}", *kept, "symbol", follow=True)
 
+    # --- the ROOF over this floor, projected: its eaves' outline and its
+    # skylights / openings / roof windows, dashed (TELHADOS 2 «2D-2»; Pro —
+    # the Lite has no roofsheet.py; style: show.roof_proj)
+    if show.get("roof_proj", True):
+        try:
+            from . import roofsheet as RS
+            proj = RS.projection(doc, elevations, lid, U)
+        except ImportError:
+            proj = []
+        for key, a, b in proj:
+            for i, (s0, s1) in enumerate(dashes(P(a), P(b), 4.0, 1.5)):
+                kept = clipped(s0, s1, L["area"])
+                if kept:
+                    line(f"rproj:{key}:{i}", *kept, "symbol", follow=True)
+
     # --- the FLOOR FRAMING over it, at 1:50 or closer (PLANO_ESTRUTURA_LEVE_
     # FASE4 4c): the joists of the floor above, dashed (over the cut, as
     # anything above), one line each on its axis, and per zone the joists'

@@ -23,8 +23,10 @@ def unnamed(built: dict) -> list[dict]:
 
 def near_equal(built: dict) -> int:
     """How many opening sizes differ by only a few cm from another of the
-    same type (they are drawn as one type; «Unify» makes them equal)."""
-    return sum(t["raw"] - 1 for t in built["types"] if t["raw"] > 1)
+    same type (they are drawn as one type; «Unify» makes them equal). The
+    roof plan's types have none (each its own size)."""
+    return sum(t.get("raw", 1) - 1 for t in built["types"]
+               if t.get("raw", 1) > 1)
 
 
 def checks(built: dict, style: dict, state: str = "ok") -> list[dict]:

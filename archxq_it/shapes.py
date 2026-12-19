@@ -92,6 +92,11 @@ def rise(o: dict) -> float:
         return min(w / 2, h)
     if s == "round_top":
         return min(max(float(o.get("rise", RISE[s] * w)), 0.05), w / 2, h)
+    if s == "pointed":
+        # a pointed arch rises half its width at least: under it its two
+        # arcs passed over the apex — a heart, a dip in its middle (seen
+        # in a dormer's window, 07/12/2026: «rise» 0.30 of a 1.20 m one)
+        return min(max(float(o.get("rise", RISE[s] * w)), w / 2), h)
     if s in RISE:
         return min(max(float(o.get("rise", RISE[s] * w)), 0.05), h)
     return 0.0

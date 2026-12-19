@@ -97,6 +97,11 @@ QLabel[axq="cardname"] {{ color: #e6e8eb; }}
 QLineEdit, QComboBox {{ color: #e6e8eb; background: rgb(28, 30, 34);
     border: 1px solid rgba(255,255,255,40); border-radius: 4px; padding: 3px 6px; }}
 QLineEdit:focus {{ border-color: {BLUE}; }}
+QComboBox QAbstractItemView {{ color: #e6e8eb; background: rgb(28, 30, 34);
+    border: 1px solid rgba(255,255,255,40); outline: none;
+    selection-color: white; selection-background-color: {BLUE}; }}
+QComboBox QAbstractItemView::item {{ min-height: 22px; padding: 0 6px; }}
+QComboBox QAbstractItemView::item:hover {{ color: white; background: {BLUE}; }}
 QPushButton[axq="chip"] {{ color: #d6d9dd; background: rgba(255,255,255,18);
     border: none; border-radius: 4px; padding: 4px 10px; }}
 QPushButton[axq="chip"]:hover {{ background: rgba(255,255,255,40); }}

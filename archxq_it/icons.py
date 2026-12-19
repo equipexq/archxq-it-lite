@@ -666,6 +666,20 @@ def _glazing(p) -> None:
         p.drawLine(QPointF(8, k), QPointF(56, k))
 
 
+def _interior(p) -> None:
+    """A window between two curtains — «Interior»."""
+    p.setPen(_pen(INK, 3))
+    p.setBrush(Qt.NoBrush)
+    p.drawRect(QRectF(20, 16, 24, 26))
+    p.drawLine(QPointF(32, 16), QPointF(32, 42))
+    p.setPen(Qt.NoPen)
+    p.setBrush(ACCENT)
+    p.drawRect(QRectF(7, 12, 12, 44))
+    p.drawRect(QRectF(45, 12, 12, 44))
+    p.setPen(_pen(INK, 4))
+    p.drawLine(QPointF(4, 9), QPointF(60, 9))
+
+
 def _wall_split(p) -> None:
     """A wall in plan cut in two, the cut marked — «Split»."""
     p.setPen(_pen(INK, 3))
@@ -872,7 +886,7 @@ _CUSTOM = {"pattern": _pattern, "screen": _screen, "help": _help, "guides": _gui
            "surroundings": _surroundings,
            "pave_path": _pave_path, "pave_around": _pave_around,
            "paving": _paving,
-           "glazing": _glazing, "survey": _survey, "add_point": _add_point, "fit": _fit,
+           "glazing": _glazing, "interior": _interior, "survey": _survey, "add_point": _add_point, "fit": _fit,
            "excavate": _excavate, "eye": _eye, "eye_off": _eye_off,
            "eye_part": _eye_part,
            "edit": _edit, "ramp": _ramp, "stair": _stair,

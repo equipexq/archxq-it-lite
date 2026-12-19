@@ -33,6 +33,7 @@ from . import favourites as FV
 from . import markets as MK
 from . import profiles as PF
 from . import paving as _PV
+from . import roofprofile as _RPF
 
 INK = QColor("#d6d9dd")
 DIM = QColor("#6b7178")
@@ -69,6 +70,7 @@ class Part:
     tip: str = ""
     dflt: object = None           # chips: fn(opts) → the value shown while
     #                               unset (else the first choice)
+    window: bool = False          # only in the element's own window
     icons: tuple = ()             # icons: each choice's icon (icons.py),
     #                               in the choices' order — else a window
     #                               shape's picture (26/11/2026: Paving)
@@ -79,6 +81,84 @@ class Shelf:
     title: str
     types: tuple
     parts: tuple = field(default_factory=tuple)
+
+
+#: the roofs that can be glass (roofglass.KINDS — kept here, the library
+#: imports nothing of the roofs')
+_GLASS_KINDS = ("flat", "shed", "gable", "hip", "butterfly")
+#: …and metal sheets (roofmetal.KINDS, R3 lot 4)
+_METAL_KINDS = ("gable", "hip", "shed", "butterfly", "mansard")
+
+
+def _glass(o) -> bool:
+    """A glass roof (R2, 05/12/2026): its glass parts shown — a profile
+    roof's (R3) when a slope of it is glass or panels."""
+    if o.get("kind") == "profile":
+        from . import roofprofile as RPF
+        return RPF.uses_glass(o)
+    return o.get("cover") == "glass" and o.get("kind") in _GLASS_KINDS
+
+
+def _canopy(o) -> bool:
+    """A CANOPY (PLANO_TELHADOS_2 R4 — canopy.py, Pro): its own parts, none
+    of a roof's."""
+    return o.get("kind") == "canopy"
+
+
+def _roof_only(o) -> bool:
+    return o.get("kind") != "canopy"
+
+
+#: a canopy's usual support for each covering (canopy.BY_COVER)
+_CANOPY_SUP = {"slab": "cantilever", "glass": "rods", "metal": "brackets",
+               "slats": "posts"}
+
+#: the CANOPY cards (R4, Pro): on a wall's face — on the ground, a pergola
+_CANOPY_TYPES = () if edition.lite() else (
+    Type("c_slab", "Concrete canopy", "canopy_slab",
+         {"kind": "canopy", "ccov": "slab"},
+         "A concrete slab off the wall, over a door — click the wall where "
+         "it starts, then where it ends",
+         init={"csup": "cantilever", "cslope": 2.0}),
+    Type("c_glass", "Glass canopy", "canopy_glass",
+         {"kind": "canopy", "ccov": "glass"},
+         "Glass on a steel frame, hung from the wall on tie rods",
+         init={"csup": "rods", "cslope": 5.0}),
+    Type("c_metal", "Metal awning", "canopy_metal",
+         {"kind": "canopy", "ccov": "metal"},
+         "Metal sheets on a steel frame, on knee braces",
+         init={"csup": "brackets", "cslope": 10.0}),
+    Type("c_pergola", "Pergola", "canopy_slats",
+         {"kind": "canopy", "ccov": "slats"},
+         "Timber slats on beams and posts — on a wall, or drawn as a "
+         "rectangle on the ground: four posts",
+         init={"csup": "posts", "cslope": 0.0}))
+
+
+def _eaves(o) -> bool:
+    """A roof with EAVES (R6, 05/12/2026): a gutter hangs along them — a
+    hidden roof has its own, a butterfly drains at its valley's ends, a
+    flat one behind a parapet through it (roofdrain.drain_kind)."""
+    k = o.get("kind")
+    if k == "canopy":
+        return False
+    return k not in ("hidden", "butterfly") and not (
+        k == "flat" and float(o.get("parapet", 0.0) or 0.0) > 1e-6)
+
+
+def _gutter_on(o) -> bool:
+    return _eaves(o) and o.get("gtr") in ("half", "box")
+
+
+def _drains(o) -> bool:
+    """Its downpipes' parts: with a gutter, or on a roof without eaves."""
+    if o.get("kind") == "canopy":
+        return False
+    return _gutter_on(o) or not _eaves(o)
+
+
+def _dp_default(o) -> str:
+    return "auto" if _gutter_on(o) else "none"
 
 
 def _one_leaf(o) -> bool:
@@ -114,6 +194,184 @@ def _door_pocket(p) -> None:
 def _shop(o) -> bool:
     return o.get("op") == "shop"
 
+
+def _drape_double(o) -> bool:
+    return o.get("kind") == "double"
+
+
+def _drape_cloth(o) -> bool:
+    """A curtain, not a blind (interior.BLINDS)."""
+    from . import interior as IN
+    return not IN.is_blind(o) and not IN.is_drop(o)
+
+
+def _drape_wall(o) -> bool:
+    """Hung from the wall or the ceiling, drawn aside: a curtain, a
+    vertical blind, a panel track."""
+    from . import interior as IN
+    return not IN.is_blind(o) and o.get("kind") != "cafe"
+
+
+def _drape_along(o) -> bool:
+    """Along a wall (C4), not a window's."""
+    from . import interior as IN
+    return IN.span_of(o) != "window"
+
+
+def single_window(kind: str) -> bool:
+    """A blind, a café curtain: never along a wall."""
+    return not _drape_wall({"kind": kind})
+
+
+def _drape_blind(o) -> bool:
+    from . import interior as IN
+    return IN.is_blind(o)
+
+
+def _drape_is(*kinds):
+    return lambda o: o.get("kind") in kinds
+
+
+def _drape_rod(o) -> bool:
+    from . import interior as IN
+    return _drape_cloth(o) and IN.rail_of(o) == "rod"
+
+
+def _drape_rail(o) -> bool:
+    """A track or a rod, as one likes: not a wave, not the rings."""
+    from . import interior as IN
+    return _drape_cloth(o) and o.get("kind") != "cafe" \
+        and IN.head_of(o) in ("pinch", "box", "inverted", "pencil")
+
+
+def _drape_box(o) -> str:
+    from . import interior as IN
+    return IN.pelmet_of(o)
+
+
+#: what comes with a model's card, not with the cloth: its hardware
+_DRAPE_FITTINGS = ("rail", "track", "finial", "pelmet", "top", "above",
+                   "bottom", "leaves", "ext", "boxh", "boxc", "cassette",
+                   "slat", "tilt", "ladder")
+
+
+def drape_fittings(old: dict, kind: str) -> dict:
+    """A curtain made another model: the rod, the track, where it hangs of
+    the new one — what was changed by hand stays as it is (its fabric, its
+    opening, its sizes always)."""
+    by = {t.set["kind"]: t.init or {} for t in CATALOG["drapery"].types}
+    was, new = by.get(old.get("kind"), {}), by.get(kind, {})
+    from . import interior as IN
+    return {k: new[k] for k in _DRAPE_FITTINGS
+            if k in new and (k not in was or k == "above"
+                             or IN.opt(old, k) == was[k])
+            and not (k == "above" and IN.opt(old, "top") == "above")}
+
+
+#: the headings (model._DRAPE_HEADS)
+DRAPE_HEADS = (("wave", "Wave"), ("pinch", "Pinch pleat"),
+               ("box", "Box pleat"), ("inverted", "Inverted pleat"),
+               ("pencil", "Pencil pleat"), ("eyelet", "Eyelet"),
+               ("pocket", "Rod pocket"), ("tab", "Tab top"))
+
+
+def _drape_types() -> tuple:
+    """The curtains' cards: the headings, then the sets."""
+    def t(key, label, tip, **init):
+        return Type(key, label, "drape_" + key, {"kind": key}, tip,
+                    init=dict({"opened": 0.30, "color": "linen",
+                               "cloth": "opaque", "track": "white",
+                               "rail": "track", "top": "ceiling",
+                               "pelmet": "none", "head": "auto",
+                               "finial": "ball", "leaves": "auto",
+                               "bottom": "floor", "ext": 0.20, "boxh": 0.18,
+                               "boxc": "white"}, **init))
+    rod = {"rail": "rod", "top": "above", "above": 0.18}
+    return (
+        t("wave", "Wave", "One even wave on a ceiling track, to the floor"),
+        t("pinch", "Pinch pleat", "Three small folds sewn together at each "
+          "pleat, on a rod with rings — or on a track", track="brass",
+          color="sand", **rod),
+        t("box", "Box pleat", "Flat pleats standing out, at even steps",
+          color="green"),
+        t("inverted", "Inverted pleat", "A flat top, the pleats turned to "
+          "the back", color="grey"),
+        t("pencil", "Pencil pleat", "Small gathers side by side along the "
+          "top", color="rose"),
+        t("eyelet", "Eyelet", "Metal rings in the cloth, the rod through "
+          "them", track="black", color="teal", finial="cap", **rod),
+        t("pocket", "Rod pocket", "The rod inside the cloth's hem, gathered "
+          "on it", track="bronze", color="terracotta", **rod),
+        t("tab", "Tab top", "Loops of the same cloth over the rod",
+          track="wood", color="linen", **rod),
+        t("sheer", "Sheer", "A voile alone: daylight comes in, the view "
+          "stays out", color="white", opened=0.0),
+        t("blackout", "Blackout", "A thick cloth that keeps the light out",
+          color="charcoal", opened=0.15),
+        t("double", "Sheer + blackout", "Two curtains on two tracks: a "
+          "sheer one and a blackout, each opened on its own",
+          color="blue", scolor="white", opened=0.55, sopen=0.0,
+          sheer="front"),
+        t("boxed", "With a box", "A pelmet box before the track: the top of "
+          "the curtain hidden", boxc="white", color="sand"),
+        t("tied", "Tied back", "Closed at its top, drawn to each side by a "
+          "tie", color="wine", track="brass", **rod),
+        t("cafe", "Café", "Over the window's lower half only, on a small rod",
+          color="white", track="brass", opened=0.10, ext=0.05))
+
+
+def _blind_types() -> tuple:
+    """The blinds' cards (C3 — blinds.py)."""
+    def t(key, label, tip, **init):
+        return Type(key, label, "drape_" + key, {"kind": key}, tip,
+                    init=dict({"opened": 0.35, "color": "white",
+                               "cloth": "opaque", "track": "white",
+                               "cassette": "none", "units": "auto",
+                               "boxh": 0.08, "boxc": "fabric",
+                               "mount": "auto"}, **init))
+    wall = {"ext": 0.10, "leaves": "one", "pelmet": "box", "top": "above",
+            "above": 0.12, "bottom": "sill", "boxh": 0.10}
+    return (
+        t("roller", "Roller blind", "It rolls up on a tube — inside the "
+          "window's reveal when it fits, else on the wall", track="silver"),
+        t("dual", "Day and night", "One cloth of bands, opaque and sheer: "
+          "slid one past the other, it lets light in or shuts it out",
+          color="linen", tilt=0.8, track="silver"),
+        t("roman", "Roman blind", "A flat cloth that goes up in deep folds",
+          color="sand", opened=0.45),
+        t("venetian", "Wood blind", "Wooden slats on ladders: turned "
+          "for the light, piled up on the bottom bar", slatc="honey",
+          slat=0.05, tilt=0.75, cassette="box", ladder="tape",
+          opened=0.30),
+        t("alu", "Metal blind", "Thin curved slats of metal",
+          slatc="silver", slat=0.025, tilt=0.75, opened=0.30),
+        t("honeycomb", "Honeycomb", "Cells of cloth one over the other, "
+          "that close as it goes up", color="linen", cloth="sheer"),
+        t("vertical", "Vertical blind", "Vanes from a rail, a bead chain "
+          "from foot to foot: they turn, then gather to a side",
+          color="sand", slat=0.127, tilt=0.15, opened=0.0, **wall),
+        t("panel", "Panel track", "Flat panels sliding one before the "
+          "other — for a wide glass door", color="linen", opened=0.45,
+          **dict(wall, pelmet="none", top="ceiling", bottom="floor")),
+        t("shutters", "Shutters", "Framed leaves with louvres, folding to "
+          "the sides", slatc="white", slat=0.089, tilt=0.75, opened=0.0))
+
+
+
+
+#: a curtain's fabrics (model._DRAPE_COLORS, interior.COLORS)
+DRAPE_COLORS = (("white", "White"), ("linen", "Linen"), ("sand", "Sand"),
+                ("grey", "Grey"), ("charcoal", "Charcoal"),
+                ("blue", "Blue"), ("teal", "Teal"), ("green", "Green"),
+                ("mustard", "Mustard"), ("terracotta", "Terracotta"),
+                ("rose", "Rose"), ("wine", "Wine"))
+
+#: the slats' and the shutters' (model._DRAPE_CHOICES, interior.SLATS)
+SLAT_COLORS = (("white", "White"), ("ivory", "Ivory"), ("silver", "Silver"),
+               ("grey", "Grey"), ("charcoal", "Charcoal"),
+               ("black", "Black"), ("birch", "Birch"), ("oak", "Oak"),
+               ("honey", "Honey"), ("cherry", "Cherry"),
+               ("walnut", "Walnut"), ("wenge", "Wenge"))
 
 #: the open grids (glazing.OPEN_KINDS — no Qt import here)
 GRID_OPEN = ("square", "diamond", "lattice", "vslats", "hslats", "bars")
@@ -343,11 +601,12 @@ def _SURR_GO(now: str) -> Part:
 
 
 def _size(key, label, lo, hi, step, default, snaps=(), show=None, unit="m",
-          also=(), tip="") -> Part:
+          also=(), tip="", window=False) -> Part:
     """A measure dragged on a bar, its field beside it (his idea,
     2026-10-10: the spin boxes' arrows are fiddly)."""
     return Part(key, label, (), show, "size", (lo, hi, step, default),
-                tuple(snaps), unit, tuple(also), tip=tip)
+                tuple(snaps), unit, tuple(also), tip=tip,
+                window=window)
 
 
 #: a feet / inches document: the bars' usual sizes, in INCHES, per (shelf,
@@ -1578,8 +1837,9 @@ CATALOG = {
               tip="Auto: on a slab of its level where there is one, else "
                   "the ground. Floor: flat, on its level's floor. Ground: "
                   "on the terrain point by point — its top that high over "
-                  "it. Roof: on top of its level's flat roof (a parapet "
-                  "on the building)"),
+                  "it. Roof: on top of its level's roof — on a pitched one "
+                  "its foot follows the slope (a parapet on the "
+                  "building)"),
          _size("base", "Bottom above it", -1.0, 6.0, 0.01, 0.0,
                (0.0, 0.10, 0.20),
                tip="Its bottom face this high over what it stands on (the "
@@ -1817,6 +2077,147 @@ CATALOG = {
          Part("cut", "Doors", ((True, "Skips them"), (False, "Runs on")),
               lambda o: o.get("how") in ("room", "face"),
               tip="No copy in front of a door"))),
+    # INTERIOR (16/12/2026 — PLANO_INTERIORES.md, Pro): one card per TOOL
+    # (no model here: the strip never mixes two tools' — his worry); the
+    # card opens its library's window
+    "interior": Shelf("Interior", (
+        Type("drapery", "Curtains & blinds", "drape_tool",
+             {"tool": "drapery"},
+             "Curtains and blinds on the windows and doors — pick one, then "
+             "click the window"),), ()),
+    # CURTAINS & BLINDS (interior.py): a card sets its model; the rest is
+    # by itself (interior.place)
+    "drapery": Shelf("Curtains & blinds", (
+        *_drape_types(),
+        *_blind_types()),
+        (Part("span", "Goes on", (("window", "One window"),
+                                  ("wall", "Whole wall"),
+                                  ("corner", "Around the corner"),
+                                  ("room", "Every window in the room")),
+              _drape_wall,
+              tip="Whole wall: from one side wall to the other — a curved "
+                  "wall too"),
+         Part("span", "Goes on", (("window", "One window"),
+                                  ("room", "Every window in the room")),
+              lambda o: not _drape_wall(o)),
+         Part("opened", "Open", (), lambda o: o.get("kind") != "tied",
+              kind="slider"),
+         Part("sopen", "Sheer open", (), _drape_double, kind="slider"),
+         Part("cover", "Covers", (), lambda o: o.get("kind") == "cafe",
+              kind="slider", tip="How much of the window, from its sill"),
+         Part("tilt", "View through", (),
+              _drape_is("venetian", "alu", "vertical", "shutters", "dual"),
+              kind="slider", tip="Its slats (its bands): shut — wide open"),
+         Part("slatc", "Finish", SLAT_COLORS,
+              lambda o: o.get("kind") in ("venetian", "alu", "shutters")
+              or o.get("kind") == "panel" and o.get("strips") == "yes",
+              kind="swatch"),
+         Part("color", "Fabric", DRAPE_COLORS,
+              lambda o: o.get("kind") not in ("venetian", "alu",
+                                              "shutters"), kind="swatch"),
+         Part("scolor", "Sheer fabric", DRAPE_COLORS, _drape_double,
+              kind="swatch"),
+         Part("cloth", "Fabric lets light through",
+              (("opaque", "No"), ("sheer", "Yes")),
+              lambda o: o.get("kind") not in (
+                  "double", "sheer", "blackout", "dual", "venetian", "alu",
+                  "shutters")),
+         _size("slat", "Slat width", 0.015, 0.20, 0.001, 0.05,
+               (0.025, 0.05, 0.063, 0.089, 0.127),
+               _drape_is("venetian", "alu", "vertical", "shutters"),
+               window=True),
+         Part("ladder", "Slats hang on", (("cord", "Cords"), ("tape", "Tapes")),
+              _drape_is("venetian"),
+              window=True),
+         Part("strips", "Wooden strips", (("no", "No"), ("yes", "Yes")),
+              _drape_is("panel")),
+         _size("wide", "Panel width", 0.30, 1.50, 0.05, 0.70,
+               (0.50, 0.60, 0.70, 0.90), _drape_is("panel"),
+               window=True),
+         Part("units", "Side by side", (("auto", "Auto"), ("1", "1"),
+                                        ("2", "2"), ("3", "3"),
+                                        ("4", "4")),
+              _drape_is("roller", "dual", "roman", "venetian", "alu",
+                        "honeycomb"),
+              tip="Each one opened on its own: pull its arrow"),
+         Part("head", "Heading", (("auto", "Auto"),) + DRAPE_HEADS,
+              lambda o: o.get("kind") in ("sheer", "blackout", "double",
+                                          "boxed", "tied", "cafe"),
+              window=True),
+         Part("sheer", "Sheer one", (("front", "To the room"),
+                                     ("behind", "By the window")),
+              _drape_double, window=True),
+         Part("full", "Folds", ((1.5, "Few"), (2.0, "Normal"),
+                                (2.5, "Many")), _drape_cloth),
+         Part("leaves", "Leaves", (("auto", "Auto"), ("one", "One"),
+                                   ("two", "Two")),
+              lambda o: not _drape_blind(o),
+              tip="Auto: one up to 1.20 m, two over it", window=True),
+         Part("stack", "Gathered", (("left", "Left"), ("right", "Right")),
+              lambda o: not _drape_blind(o) and o.get("leaves") == "one",
+              window=True),
+         Part("rail", "Hung on", (("track", "A track"), ("rod", "A rod")),
+              _drape_rail),
+         Part("track", "Metal", (("white", "White"), ("black", "Black"),
+                                 ("silver", "Silver"), ("brass", "Brass"),
+                                 ("bronze", "Bronze"), ("wood", "Wood")),
+              lambda o: o.get("kind") not in ("roman", "venetian", "alu",
+                                              "shutters")),
+         Part("finial", "Rod's ends", (("ball", "Ball"), ("cap", "Cap"),
+                                       ("point", "Point"),
+                                       ("none", "Plain")),
+              lambda o: _drape_rod(o) and _drape_box(o) == "none",
+              window=True),
+         Part("pelmet", "Pelmet", (("none", "None"), ("box", "Box"),
+                                   ("valance", "Valance")),
+              lambda o: _drape_wall(o) and o.get("kind") != "boxed"),
+         Part("cassette", "Box over it", (("none", "No"), ("box", "Yes")),
+              lambda o: _drape_blind(o) and o.get("kind") != "shutters"),
+         Part("boxc", "Box colour", (("white", "White"),
+                                     ("fabric", "Its own"),
+                                     ("wood", "Wood"), ("black", "Black")),
+              lambda o: _drape_box(o) == "box"),
+         _size("boxh", "Pelmet height", 0.05, 0.60, 0.01, 0.18,
+               (0.15, 0.20, 0.25, 0.30),
+               lambda o: _drape_box(o) != "none",
+               window=True),
+         Part("top", "Hung from", (("ceiling", "The ceiling"),
+                                   ("above", "Above the window"),
+                                   ("height", "A height")),
+              _drape_wall,
+              tip="The ceiling: right under a cornice, if there is one"),
+         _size("above", "Over the window", 0.0, 0.60, 0.01, 0.12,
+               (0.10, 0.15, 0.20),
+               lambda o: _drape_wall(o) and o.get("top") == "above",
+               window=True),
+         _size("zt", "Height from the floor", 1.0, 5.0, 0.01, 2.50,
+               (2.20, 2.40, 2.50, 2.60, 2.70),
+               lambda o: _drape_wall(o) and o.get("top") == "height",
+               window=True),
+         _size("off", "Off the wall", 0.07, 0.50, 0.01, 0.10,
+               (0.10, 0.15, 0.20), lambda o: not _drape_blind(o),
+               window=True),
+         Part("bottom", "Down to", (("floor", "The floor"),
+                                    ("sill", "Under the sill")),
+              lambda o: _drape_wall(o) and not o.get("_door")),
+         _size("gap", "Off the floor", 0.0, 0.30, 0.01, 0.01,
+               (0.01, 0.05, 0.10),
+               lambda o: _drape_wall(o)
+               and (o.get("_door") or o.get("bottom") != "sill"),
+               window=True),
+         _size("tieh", "Tie height", 0.40, 2.0, 0.05, 0.95,
+               (0.80, 0.95, 1.10), lambda o: o.get("kind") == "tied"),
+         _size("ext", "Past the window, each side", 0.0, 1.0, 0.05, 0.20,
+               (0.10, 0.20, 0.30, 0.50),
+               lambda o: not _drape_blind(o) and not _drape_along(o),
+               window=True),
+         _size("endl", "Free at its left end", 0.0, 3.0, 0.05, 0.0,
+               (0.50, 1.0, 1.50, 2.0), _drape_along, window=True),
+         _size("endr", "Free at its right end", 0.0, 3.0, 0.05, 0.0,
+               (0.50, 1.0, 1.50, 2.0), _drape_along, window=True),
+         Part("mount", "Hung", (("auto", "Auto"), ("in", "In the reveal"),
+                                ("out", "On the wall face")),
+              _drape_blind))),
     # GRIDS (glazing.py — Pro): glass grids (his go 2026-10-15) and, since
     # 2026-10-27 (PLANO_GRADES.md), the open ones — a cobogó, a lattice,
     # slats. A card sets its kind's sizes (glazing.KIND_SET, copied here:
@@ -1996,7 +2397,58 @@ CATALOG = {
         Type("lt", "L / T / U plan", "roof_lt",
              {"kind": "hip", "lplan": True},
              "One click: a hip roof over this level's walls, whatever their "
-             "plan — L, T, U, oblique: hips outside, valleys inside")) + (
+             "plan — L, T, U, oblique: hips outside, valleys inside"),
+        # A PROFILE ROOF (PLANO_TELHADOS_2 R3, 06/12/2026 — roofprofile.py):
+        # any section, its junctions dragged by their grips; the industrial
+        # ones ready
+        Type("profile", "Profile", "roof_profile", {"kind": "profile"},
+             "Any section along the roof: drag its junctions' grips — a "
+             "right-click on a slope splits it, merges it, glazes it"),
+        Type("p_bays", "Bays", "roof_p_bays", _RPF.preset("bays"),
+             "Two gable bays side by side, a valley between — one slope "
+             "solid, the other glass (the school's)"),
+        Type("p_saw", "Sawtooth", "roof_p_saw", _RPF.preset("saw"),
+             "Four teeth: a gentle solid slope, an upright glass one — "
+             "the factory's north light"),
+        Type("p_monitor", "Monitor", "roof_p_monitor",
+             _RPF.preset("monitor"),
+             "A raised middle with glass sides over two slopes — light "
+             "down the middle"),
+        Type("p_bfly", "Butterfly series", "roof_p_bfly",
+             _RPF.preset("bfly"),
+             "Three butterflies side by side — a valley in each, its "
+             "downpipes at their ends"),
+        # the CURVED ones (R3 lot 2): any slope an arc — its Shape tab
+        Type("p_vault", "Barrel vault", "roof_p_vault",
+             _RPF.curved("vault"),
+             "A half circle from wall to wall — the vault of a hall, a "
+             "market, a hangar"),
+        Type("p_segment", "Segmental arch", "roof_p_segment",
+             _RPF.curved("segment"),
+             "A flat arch, its rise an eighth of its span — the curved "
+             "roof of a shed or a warehouse"),
+        Type("p_csaw", "Curved sawtooth", "roof_p_csaw",
+             _RPF.curved("csaw"),
+             "Four teeth, each slope an arc, its glass upright"),
+        # a TOWER's (PLANO_TELHADO_TORRE_VIGAS T, 09/12/2026 —
+        # rooftower.py): over a round room — «Over the walls» makes one
+        # by itself on a round wall
+        Type("t_cone", "Cone", "roof_t_cone",
+             {"kind": "tower", "tform": "cone", "tsides": 0, "slope": 55.0},
+             "A round tower's spire, straight to its tip — «Over the walls» "
+             "puts one on every round wall"),
+        Type("t_bell", "Bell", "roof_t_bell",
+             {"kind": "tower", "tform": "bell", "tsides": 0, "slope": 55.0},
+             "The towers' bellcast spire: its sides curved in, flaring out "
+             "at the eaves"),
+        Type("t_dome", "Dome", "roof_t_dome",
+             {"kind": "tower", "tform": "dome", "tsides": 0, "slope": 40.0},
+             "A cupola, round over the top"),
+        Type("t_oct", "Octagonal spire", "roof_t_oct",
+             {"kind": "tower", "tform": "bell", "tsides": 8, "slope": 60.0},
+             "Eight facets standing round the round wall, its hips drawn "
+             "— a tall basket")) + \
+        _CANOPY_TYPES + (
             # BY MARKET (markets.py — PLANO_TELHADO_CAMADAS 2c): its layers
             # and rafters, on the selected roofs and the next ones
             Type("rsolid", "Solid slab", "rk_solid", dict(MK.ROOF_SOLID),
@@ -2006,12 +2458,122 @@ CATALOG = {
         (Part("ridge", "Ridge along", (("long", "Long side"),
                                        ("short", "Short side")),
               lambda o: o.get("kind") == "gable"),
+         # its COVERING (PLANO_TELHADOS_2 R2, 05/12/2026 — roofglass.py):
+         # the same roof, glazing bars and glass on its slopes
+         # (each kind its own: glass where it can be, METAL SHEETS where
+         # they go — R3 lot 4; never a chip that does nothing)
+         Part("cover", "Covering", (("solid", "Solid"), ("glass", "Glass"),
+                                    ("metal", "Metal sheet")),
+              lambda o: o.get("kind") in _GLASS_KINDS
+              and o.get("kind") in _METAL_KINDS,
+              tip="Glass: a frame of glazing bars with glass between on "
+                  "every slope — its grid, colours and opaque panels in the "
+                  "roof's window. Metal sheet: corrugated sheets on every "
+                  "slope (a right-click on a slope: that one only)"),
+         Part("cover", "Covering", (("solid", "Solid"), ("glass", "Glass")),
+              lambda o: o.get("kind") in _GLASS_KINDS
+              and o.get("kind") not in _METAL_KINDS,
+              tip="Glass: a frame of glazing bars with glass between on "
+                  "every slope — its grid, colours and opaque panels in the "
+                  "roof's window; a pattern for the grid: Tools ▸ Patterns"),
+         Part("cover", "Covering", (("solid", "Solid"),
+                                    ("metal", "Metal sheet")),
+              lambda o: o.get("kind") in _METAL_KINDS
+              and o.get("kind") not in _GLASS_KINDS,
+              tip="Metal sheet: corrugated sheets on every slope"),
+         # a TOWER's (T — rooftower.py): tiles or metal with its standing
+         # seams down to the tip; its sides and its finial
+         Part("cover", "Covering", (("solid", "Clay tiles"),
+                                    ("metal", "Metal")),
+              lambda o: o.get("kind") == "tower",
+              tip="Metal: a standing seam every 50 cm round the eaves, "
+                  "down to the tip — the zinc of the towers"),
+         Part("tsides", "Sides", ((0, "Smooth"), (6, "6"), (8, "8"),
+                                  (12, "12"), (16, "16")),
+              lambda o: o.get("kind") == "tower" and o.get("tform") != "dome",
+              tip="Smooth: round, one surface. 6 to 16: faceted, its hips "
+                  "drawn — standing round the round wall"),
+         Part("tip", "Finial", (("none", "None"), ("ball", "Ball"),
+                                ("spike", "Spike")),
+              lambda o: o.get("kind") == "tower",
+              tip="What stands on its tip"),
+         Part("gon", "Glass on", (("all", "Every slope"), ("a", "One side"),
+                                  ("b", "The other side")),
+              lambda o: _glass(o) and o.get("kind") in ("gable", "butterfly"),
+              tip="One side: opaque panels on the other — a north light"),
+         Part("gop", "Opaque panels", (("none", "None"),
+                                       ("eaves", "Band at the eaves"),
+                                       ("ridge", "Band at the ridge"),
+                                       ("rows", "Every other row")),
+              _glass),
+         Part("gend", "End walls", (("wall", "Wall"), ("glass", "Glass"),
+                                    ("open", "Open")),
+              lambda o: _glass(o) and o.get("kind") in (
+                  "gable", "shed", "butterfly"),
+              tip="A gable's triangles, a shed's ends and high wall: wall, "
+                  "glass with the same grid, or open"),
+         _size("ga", "Panes along", 0.30, 3.00, 0.05, 1.25,
+               (0.60, 0.90, 1.00, 1.25, 1.50), _glass,
+               tip="About how wide each pane is along the eaves — whole, "
+                   "equal panes"),
+         _size("gu", "Panes up", 0.30, 3.00, 0.05, 1.00,
+               (0.60, 0.80, 1.00, 1.20, 1.50), _glass,
+               tip="About how long each pane is up the slope"),
+         _size("gw", "Bar width", 0.02, 0.20, 0.005, 0.05,
+               (0.04, 0.05, 0.06, 0.08, 0.10), _glass),
+         _size("gd", "Bar depth", 0.03, 0.30, 0.01, 0.10,
+               (0.06, 0.08, 0.10, 0.12, 0.15), _glass),
          Part("slopes", "Slopes", ((1, "One"), (2, "Two")),
               lambda o: o.get("kind") == "hidden"),
+         # a CANOPY's (R4): what holds it, how far out, its slope
+         Part("csup", "Held by", (("cantilever", "The wall alone"),
+                                  ("brackets", "Knee braces"),
+                                  ("rods", "Tie rods"), ("posts", "Posts")),
+              lambda o: _canopy(o) and o.get("ccov") != "slats",
+              dflt=lambda o: _CANOPY_SUP.get(o.get("ccov"), "cantilever"),
+              tip="Drawn on the ground (no wall): always on its posts"),
+         _size("cproj", "Projection", 0.30, 6.00, 0.05, 1.20,
+               (0.60, 0.90, 1.20, 1.50, 2.00, 3.00), _canopy,
+               tip="How far out of the wall it reaches"),
+         _size("cslope", "Slope", 0.0, 15.0, 0.5, 2.0,
+               (0.0, 2.0, 5.0, 10.0, 15.0), _canopy, unit="°",
+               tip="Falling outwards — metal sheets at least 3°"),
+         # a PROFILE roof's (R3): its bays and its end walls
+         Part("rep", "Bays", ((1, "1"), (2, "2"), (3, "3"), (4, "4"),
+                              (6, "6")),
+              lambda o: o.get("kind") == "profile", dflt=lambda o: 1,
+              tip="The section side by side this many times, across the "
+                  "roof — each as wide"),
+         Part("pend", "End walls", (("wall", "Wall"), ("glass", "Glass"),
+                                    ("open", "Open")),
+              lambda o: o.get("kind") == "profile", dflt=lambda o: "wall",
+              tip="Under the section at both ends: wall, glass with the "
+                  "same grid, or open"),
          Part("fall", "Falls to", (("right", "This side"),
                                    ("left", "The other side")),
               lambda o: o.get("kind") == "shed" or (
                   o.get("kind") == "hidden" and int(o.get("slopes", 2)) == 1)),
+         # its GUTTERS and DOWNPIPES (PLANO_TELHADOS_2 R6, 05/12/2026 —
+         # roofdrain.py, Pro): on the selected roofs and the next ones
+         *(() if edition.lite() else (
+             Part("gtr", "Gutter", (("none", "None"), ("half", "Half-round"),
+                                    ("box", "Box")), _eaves,
+                  tip="Along every eave, mitred at the corners, falling "
+                      "0.5 % to its downpipes — one every 10 m, at the "
+                      "corners. More, fewer: the roof bar's «Gutters», a "
+                      "click on the gutter"),
+             _size("gtw", "Gutter width", 0.08, 0.40, 0.005, 0.15,
+                   (0.10, 0.125, 0.15, 0.20), _gutter_on),
+             Part("dpa", "Downpipes", (("auto", "Auto"), ("none", "None")),
+                  _drains, dflt=_dp_default,
+                  tip="Auto: one every 10 m of gutter, at its ends and "
+                      "corners, down the wall to the ground. A hidden roof, "
+                      "a flat one behind a parapet: through the parapet; a "
+                      "butterfly: at its valley's ends"),
+             _size("dpd", "Downpipe ⌀", 0.05, 0.20, 0.005, 0.08,
+                   (0.06, 0.075, 0.08, 0.10, 0.125),
+                   lambda o: _drains(o) and o.get("dpa", _dp_default(o))
+                   != "none"))),
          Part("pauto", "Parapet height (Auto = just hides the roof)",
               ((True, "Auto"), (False, "Typed")),
               lambda o: o.get("kind") == "hidden"),
@@ -2019,18 +2581,22 @@ CATALOG = {
          # 2026-10-18 — before, only the options bar and «Sizes & details»)
          _size("slope", "Slope", 3.0, 60.0, 0.5, 30.0,
                (10.0, 15.0, 22.5, 30.0, 35.0, 45.0),
-               lambda o: o.get("kind") != "flat", unit="°",
+               lambda o: o.get("kind") not in ("flat", "profile",
+                                                "canopy"),
+               unit="°",
                tip="Drag: the selected roofs follow — it pulls to the usual "
                    "slopes; Shift = 0.1° by 0.1°. Double click: 30°"),
          _size("overhang", "Overhang", 0.0, 1.50, 0.05, 0.50,
                (0.30, 0.50, 0.60, 0.80, 1.00),
-               lambda o: o.get("kind") != "hidden"),
+               lambda o: o.get("kind") not in ("hidden", "canopy")),
          _size("mh", "Break height", 0.30, 4.00, 0.05, 1.20,
                (0.80, 1.00, 1.20, 1.50, 2.00),
                lambda o: o.get("kind") == "mansard",
                tip="How high the steep lower part rises over the walls"),
          _size("t", "Thickness", 0.05, 0.60, 0.01, 0.20,
-               (0.10, 0.15, 0.20, 0.25, 0.30)),
+               (0.10, 0.15, 0.20, 0.25, 0.30),
+               lambda o: o.get("kind") != "canopy" or o.get("ccov",
+                                                           "slab") == "slab"),
          _size("parapet", "Parapet", 0.0, 2.00, 0.05, 1.00,
                (0.0, 0.50, 1.00, 1.10),
                lambda o: o.get("kind") == "flat" or (
@@ -2066,6 +2632,8 @@ REC_KEYS = {"column": {"section": "shape"},
 #: the libraries with YOUR types, and the option that keeps the one picked
 #: (a slab's: «stype», its record's too — slab layers, 2026-10-23)
 TYPE_OPT = {"wall": "wtype", "slab": "stype", "profile": "profile",
+            # his own ROOF PROFILES (R3 lot 2, 06/12/2026 — roofuser.py)
+            "roof": "rprof",
             # his own PATTERNS (P2, 29/11/2026): the pattern picked is «id»
             "pattern": "id"}
 
@@ -2741,12 +3309,121 @@ def _roof(p, kind) -> None:
         _poly(p, [(12, 58), (22, 34), (34, 26), (62, 26), (74, 34),
                   (84, 58), (78, 58), (69, 37), (59, 32), (37, 32),
                   (27, 37), (18, 58)])
+    elif kind.startswith("p_") or kind == "profile":
+        _profile_pic(p, kind)                    # (R3)
+    elif kind.startswith("t_"):                  # (T) a round tower's
+        p.setPen(_pen(INK, 3))
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(QRectF(32, 56, 32, 30))       # its round wall, side on
+        if kind in ("t_dome", "t_bell"):
+            path = QPainterPath(QPointF(24, 58))
+            if kind == "t_dome":
+                path.cubicTo(QPointF(24, 22), QPointF(72, 22),
+                             QPointF(72, 58))
+            else:
+                path.quadTo(QPointF(42, 52), QPointF(48, 8))
+                path.quadTo(QPointF(54, 52), QPointF(72, 58))
+            path.closeSubpath()
+            p.setPen(_pen(ACCENT, 3))
+            p.setBrush(ACCENT)
+            p.drawPath(path)
+        else:
+            _poly(p, [(24, 58), (48, 8), (72, 58)])
+        if kind == "t_oct":                      # its hips
+            p.setPen(_pen(INK, 2))
+            p.drawLine(QPointF(48, 8), QPointF(40, 58))
+            p.drawLine(QPointF(48, 8), QPointF(56, 58))
     else:                                        # an L plan
         _poly(p, [(14, 14), (82, 14), (82, 44), (44, 44), (44, 84),
                   (14, 84)], DIM, False, 4)
         p.setPen(_pen(DIM, 2.5))
         p.drawLine(QPointF(29, 29), QPointF(67, 29))
         p.drawLine(QPointF(29, 29), QPointF(29, 70))
+
+
+def _canopy_pic(p, cov) -> None:
+    """A CANOPY's card (R4): the wall seen from the side, its door, the
+    canopy out over it — and what holds it."""
+    if cov == "slats":                              # a pergola, its slats
+        p.setPen(_pen(INK, 4))
+        p.drawLine(QPointF(20, 86), QPointF(20, 40))
+        p.drawLine(QPointF(76, 86), QPointF(76, 40))
+        _poly(p, [(12, 34), (84, 34), (84, 40), (12, 40)], DIM)
+        for x in range(16, 84, 9):
+            _poly(p, [(x, 26), (x + 4, 26), (x + 4, 34), (x, 34)])
+        return
+    p.setPen(_pen(INK, 7))                          # the wall
+    p.drawLine(QPointF(14, 88), QPointF(14, 8))
+    p.setPen(_pen(DIM, 2.5, True))                  # its door's head
+    p.drawLine(QPointF(18, 52), QPointF(30, 52))
+    drop = {"slab": 2, "glass": 5, "metal": 9}.get(cov, 2)
+    y0 = 40
+    if cov == "glass":
+        _poly(p, [(18, y0), (82, y0 + drop), (82, y0 + drop + 3),
+                  (18, y0 + 3)], QColor("#8fc3dd"))
+        p.setPen(_pen(INK, 2))                      # its tie rod
+        p.drawLine(QPointF(80, y0 + drop), QPointF(18, 12))
+    elif cov == "metal":
+        _poly(p, [(18, y0), (82, y0 + drop), (82, y0 + drop + 4),
+                  (18, y0 + 4)])
+        p.setPen(_pen(INK, 2.5))                    # its knee brace
+        p.drawLine(QPointF(18, y0 + 34), QPointF(50, y0 + 4 + drop / 2))
+    else:
+        _poly(p, [(18, y0), (82, y0 + drop), (82, y0 + drop + 8),
+                  (18, y0 + 8)])
+
+
+def _profile_pic(p, kind) -> None:
+    """A profile roof's card (R3): its section, from its end — the glass
+    slopes blue; the plain «Profile», its junctions as grips."""
+    from . import roofprofile as RPF
+    glass = QColor("#8fc3dd")
+    bend = []
+    if isinstance(kind, dict):           # one of his (roofuser.py)
+        prof, rep = kind["prof"], int(kind.get("rep", 1))
+        cov, bend = kind.get("pcov") or [], kind.get("pbend") or []
+        kind = "mine"
+    elif kind == "profile":
+        prof, rep, cov = RPF.DEFAULT, 1, ["solid", "solid"]
+    elif kind[2:] in RPF.CURVED:
+        prof, rep, cov, bend = RPF.CURVED[kind[2:]]
+    else:
+        prof, rep, cov = RPF.PRESETS[kind[2:]]
+    x0, x1, y0, top = 10.0, 86.0, 70.0, 24.0
+    w = (x1 - x0) / rep
+    p.setPen(_pen(INK, 6))
+    p.drawLine(QPointF(x0 + 2, 86), QPointF(x0 + 2, y0))      # the walls
+    p.drawLine(QPointF(x1 - 2, 86), QPointF(x1 - 2, y0))
+    # the bay in metres as if 10 m wide (its arcs true), then on the card
+    W = 10.0
+    lines, zs = [], []
+    for k in range(len(prof) - 1):
+        a = (float(prof[k][0]) * W, float(prof[k][1]))
+        c = (float(prof[k + 1][0]) * W, float(prof[k + 1][1]))
+        kb = float(bend[k]) if k < len(bend) else 0.0
+        q = [RPF.arc_point(a, c, kb, j / 12) for j in range(13)]             if abs(kb) > 1e-6 else [a, c]
+        g = (cov[k] if k < len(cov) else "solid") != "solid"
+        lines.append((q, g))
+        zs += [z for _y, z in q]
+    kz = (y0 - top) / max(max(zs), 1e-6)
+    if rep == 1:          # one bay: never past 2.5 × its true height (a
+        kz = min(kz, 2.5 * w / W)   # segmental arch is not a vault)
+    for b in range(rep):
+        for q, g in lines:
+            p.setPen(_pen(glass if g else ACCENT, 5))
+            for m in range(len(q) - 1):
+                p.drawLine(QPointF(x0 + b * w + q[m][0] / W * w,
+                                   y0 - q[m][1] * kz),
+                           QPointF(x0 + b * w + q[m + 1][0] / W * w,
+                                   y0 - q[m + 1][1] * kz))
+        pts = [QPointF(x0 + b * w + float(f) * w, y0 - float(z) * kz)
+               for f, z in prof]
+        if kind == "profile":
+            p.setPen(_pen(INK, 2))
+            p.setBrush(QColor("#ffffff"))
+            for q in pts:
+                p.drawEllipse(q, 4, 4)
+            p.setBrush(Qt.NoBrush)
 
 
 def _guard(p, kind) -> None:
@@ -2977,6 +3654,17 @@ def _copy(p, key) -> None:
             p.drawLine(QPointF(x + 14, 78), QPointF(x + 9, 84))
 
 
+def _drape_flat(p) -> None:
+    """A window between two curtains, from the front."""
+    p.setPen(_pen(INK, 3))
+    p.drawRect(26, 20, 44, 44)
+    p.setPen(_pen(ACCENT, 3))
+    for x in (14, 20, 26, 70, 76, 82):
+        p.drawLine(x, 14, x, 82)
+    p.setPen(_pen(INK, 4))
+    p.drawLine(8, 12, 88, 12)
+
+
 def _street(p) -> None:
     """A street seen from above: its asphalt, a curb and a sidewalk each
     side, a corner turning round into a side street."""
@@ -3101,6 +3789,12 @@ PICS = {
     "guard_glass": lambda p: _guard(p, "glass"),
     "guard_steel": lambda p: _guard(p, "steel"),
     "guard_boundary": lambda p: _guard(p, "boundary"),
+    # (drawn in 3D by cardiso; here so the library knows them)
+    **{"drape_" + k: _drape_flat for k in (
+        "tool", "wave", "pinch", "box", "inverted", "pencil", "eyelet",
+        "pocket", "tab", "sheer", "blackout", "double", "boxed", "tied",
+        "cafe", "roller", "dual", "roman", "venetian", "alu", "honeycomb",
+        "vertical", "panel", "shutters")},
     "street": _street,
     **{f"profile_{k}": (lambda p, k=k: _profile(p, k)) for k in PF.NATIVE},
     **({} if edition.lite() else {
@@ -3119,6 +3813,12 @@ PICS = {
     "roof_butterfly": lambda p: _roof(p, "butterfly"),
     "roof_mansard": lambda p: _roof(p, "mansard"),
     "roof_lt": lambda p: _roof(p, "lt"),
+    **{"canopy_" + _c: (lambda p, c=_c: _canopy_pic(p, c))
+       for _c in ("slab", "glass", "metal", "slats")},
+    **{"roof_" + _k: (lambda p, k=_k: _roof(p, k))
+       for _k in ("profile", "p_bays", "p_saw", "p_monitor", "p_bfly",
+                  "p_vault", "p_segment", "p_csaw",
+                  "t_cone", "t_bell", "t_dome", "t_oct")},
     "door_swing": _door_swing, "door_sliding": _door_sliding,
     "door_glass": _door_glass, "door_shop": _door_shop,
     "door_arched": _door_arched, "door_garage": _door_garage,
@@ -3318,7 +4018,10 @@ from .look import ACCENT as UI_ACCENT, ACCENT_DARK  # noqa: E402 — the
 # cards' pictures keep ArchXQ's orange
 CARD_CSS = ("QToolButton { border: 1px solid #3a3f45; border-radius: 6px; "
             "padding: 4px; color: #d6d9dd; }"
-            "QToolButton:hover { border-color: #6b7178; }"
+            # the mouse over a card: as over «More» — the accent's line, a
+            # touch of it in the back, the hand (his ask, 11/12/2026)
+            f"QToolButton:hover {{ border: 1px solid {UI_ACCENT}; "
+            f"background: {ACCENT_DARK}; }}"
             f"QToolButton:checked {{ border: 2px solid {UI_ACCENT}; "
             "color: #ffffff; }"
             "QToolButton:disabled { color: #6b7178; }")
@@ -3334,6 +4037,14 @@ STAR_ON, STAR_OFF = "\u2605", "\u2606"         # ★ ☆
 CHIPS_WIDTH = 300
 #: rows of cards before the strip scrolls on its own (with favourites.STRIP_MAX)
 STRIP_ROWS = 5
+#: the cards, WIDE (PLANO_ICONES.md etapa 1, his ask 10/12/2026): the
+#: picture 3 : 2 (cardwide.py), the card lower — a row of three takes less
+#: height; (card size, picture with one line of name, with two)
+#: (92 wide: three of them and their gaps fit in CHIPS_WIDTH, the panel's
+#: least — a name of 13 letters keeps one line)
+STRIP_CARD, STRIP_PIC, STRIP_PIC2 = QSize(92, 80), QSize(80, 50), QSize(58, 34)
+STRIP_CHARS = 13
+ALL_CARD, ALL_PIC, ALL_PIC2 = QSize(104, 94), QSize(92, 60), QSize(66, 44)
 #: the «More» card closing the strip (every type, in a window)
 MORE_CSS = ("QToolButton { border: 1px dashed #6b7178; border-radius: 6px; "
             "padding: 4px; color: #d6d9dd; }"
@@ -3615,6 +4326,18 @@ def your_icon(key: str, t: dict) -> QIcon:
     """One of YOUR types' cards: a wall / slab type's layers, a profile's
     cut (never cached: it is his, edited at will). Layers of it hidden in
     the 3D (``_hidden``, layerview.py): a struck eye in its corner."""
+    if key == "roof":                    # his roof profile (R3): its cut
+        pm = QPixmap(PX, PX)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.scale(PX / 96.0, PX / 96.0)
+        try:
+            _profile_pic(p, t)
+        except Exception:  # noqa: BLE001 — a blank card, never a broken one
+            pass
+        p.end()
+        return QIcon(pm)
     if key == "pattern":                 # his own pattern (P2): itself
         from . import patterns as PT
         if PT.get(t["id"]) is None:
@@ -3739,6 +4462,9 @@ def new_type_tip(key: str) -> str:
     if key == "profile":
         return tr("A profile of your own: draw its cut as a flat face with "
                   "IngeTrazo's tools, click here, then click the face")
+    if key == "roof":
+        return tr("The selected profile roof's section — its bays, "
+                  "coverings, ends and arcs — kept in your library")
     if key == "pattern":
         return tr("A pattern of your own: draw a rectangle (the cell) and "
                   "the drawing inside it, select it all, click here")
@@ -3760,6 +4486,7 @@ class Card(QToolButton):
         self.setStyleSheet(css)
         self.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
         self.setFixedSize(size)
+        self.setCursor(Qt.PointingHandCursor)   # (as «More»: 11/12/2026)
         self.pin = None
         self.hover_only = False
         self.on_double = None            # (YOUR type's card: its window)
@@ -3863,6 +4590,45 @@ def more_icon() -> QIcon:
     p.drawLine(QPointF(11, 20), QPointF(29, 20))
     p.end()
     return QIcon(pm)
+
+
+class Swatches(QWidget):
+    """The fabrics as round colours, six to a row — the name in the tip;
+    ``on_pick(key)``. For the strip and the window alike."""
+
+    def __init__(self, choices, value, on_pick=None, parent=None) -> None:
+        super().__init__(parent)
+        from .i18n import tr
+        from .interior import COLORS, SLATS
+        paint = {**SLATS, **COLORS}
+        self.value, self.on_pick = value, on_pick
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(5)
+        group = QButtonGroup(self)
+        group.setExclusive(True)
+        for i, (v, text) in enumerate(choices):
+            c = QColor.fromRgbF(*paint[v]).name()
+            b = QToolButton()
+            b.setCheckable(True)
+            b.setChecked(v == value)
+            b.setFixedSize(28, 28)
+            b.setToolTip(tr(text))
+            b.setCursor(Qt.PointingHandCursor)
+            b.setStyleSheet(
+                f"QToolButton {{ background: {c}; border: 1px solid #4a5058;"
+                " border-radius: 14px; } QToolButton:hover { border: 2px "
+                "solid #e6e6e6; } QToolButton:checked { border: 3px solid "
+                f"{UI_ACCENT}; }}")
+            b.clicked.connect(lambda _c=False, v=v: self._picked(v))
+            group.addButton(b)
+            grid.addWidget(b, i // 6, i % 6)
+        grid.setColumnStretch(6, 1)
+
+    def _picked(self, v) -> None:
+        self.value = v
+        if self.on_pick is not None:
+            self.on_pick(v)
 
 
 def _wipe(layout) -> None:
@@ -4242,19 +5008,25 @@ class LibraryPanel(QWidget):
         # ALL of them, no favourites: his own, made and deleted at will (his
         # call, 2026-10-28 — «in use» + its star never let him delete one);
         # the trash DELETES the type (asked first; its walls keep the layers)
-        prof = self.key == "profile"
+        prof = self.key in ("profile", "roof")   # (kept in his library)
         mine = self.key == "pattern"
         for i, t in enumerate(items):
-            b = self._card(QSize(84, 86), CARD_CSS)
-            b.setIcon(your_icon(self.key, t))
-            b.setIconSize(QSize(42, 42))
+            b = self._card(STRIP_CARD, CARD_CSS)
+            from . import cardstyle as CS        # (blueprint, purple)
+            b.setIcon(CS.card_of(your_icon(self.key, t),
+                                 ("yours", self.key, repr(t))))
             # a long name on two lines (his screen: «Exteri… teste»)
-            b.setText(_two_lines(t["name"]))
+            text = _two_lines(t["name"], STRIP_CHARS)
+            b.setIconSize(STRIP_PIC2 if "\n" in text else STRIP_PIC)
+            b.setText(text)
             b.setCheckable(True)
             b.setChecked(t["id"] == cur)
             b.setToolTip(t["name"] + ("  (ArchXQ IT Pro)" if pro_locked
                                       else "") + "\n"
-                         + (tr("Double-click: its name and category") if prof
+                         + (tr("Double-click: its name")
+                            if self.key == "roof"
+                            else tr("Double-click: its name and category")
+                            if prof
                             else tr("Double-click: edit it — its walls "
                                     "follow") if mine
                             else tr("Double-click: its name and layers"))
@@ -4296,9 +5068,9 @@ class LibraryPanel(QWidget):
         # the last card: «Add» — the «More» card's look (the ring with +, the
         # dashed border: «here is more», one sign everywhere — his call,
         # 10/11/2026), in place of the «+ New from a face» link
-        a = self._card(QSize(84, 86), MORE_CSS)
+        a = self._card(STRIP_CARD, MORE_CSS)
         a.setIcon(more_icon())
-        a.setIconSize(QSize(40, 40))
+        a.setIconSize(QSize(34, 34))
         a.setText(tr("Add"))
         a.setToolTip(new_type_tip(self.key))
         a.setCursor(Qt.PointingHandCursor)
@@ -4310,7 +5082,7 @@ class LibraryPanel(QWidget):
         # the row spread out of line with it
         for c in range(3):
             grid.setColumnStretch(c, 1)
-            grid.setColumnMinimumWidth(c, 84)
+            grid.setColumnMinimumWidth(c, STRIP_CARD.width())
         self.body_lay.addLayout(grid)
         # the types' own actions (A4): the one marked edited (its window:
         # name + layers) or duplicated — deleted: its card's trash; every
@@ -4478,6 +5250,11 @@ class LibraryPanel(QWidget):
             if picked > 1 else
             tr("Click a type to change the {what} selected", what=picked)
             if picked else
+            tr("Pick a tool — its models open in a window")
+            if key == "interior" else
+            tr("Pick a model, then click the window — it finds its place by "
+               "itself")
+            if key == "drapery" else
             tr("Pick a type, then click where it starts — sizes and levels: "
                "the button below")
             if apart else
@@ -4502,15 +5279,17 @@ class LibraryPanel(QWidget):
         first = 1 if rolled else 0
         for i, t in enumerate(cards, first):
             in_use = t.key == use
-            b = self._card(QSize(84, 86), IN_USE_CSS if in_use else CARD_CSS)
-            b.setIcon(picture(t.pic))
+            b = self._card(STRIP_CARD, IN_USE_CSS if in_use else CARD_CSS)
+            from . import cardstyle as CS        # (blueprint: etapa 2)
+            b.setIcon(CS.card_picture(t.pic, tab=self.key))
             # (smaller with two lines: they fit under it; a long name is
             # broken at a space, never cut in the middle — 04/11/2026)
             text = (t.label + "\n" + tr("in use") if in_use
-                    else _two_lines(tr(t.label), 11))
-            # (36: a «g» on the second line is not cut at the card's foot)
-            b.setIconSize(QSize(36, 36) if "\n" in text else QSize(56, 56))
-            b.setText(text)
+                    else _two_lines(tr(t.label), STRIP_CHARS))
+            # (lower with two lines: a «g» on the second line is not cut at
+            # the card's foot)
+            b.setIconSize(STRIP_PIC2 if "\n" in text else STRIP_PIC)
+            b.setText(text.replace("&", "&&"))
             b.setCheckable(True)
             b.setChecked(t.key == cur)
             b.setToolTip(card_tip(t)
@@ -4521,14 +5300,15 @@ class LibraryPanel(QWidget):
             ch = type_changes(t, opts, picked)
             b.clicked.connect(lambda _c=False, ch=ch:
                               self.on_pick(self.key, ch))
-            self._pin(b, t.key, in_use)
+            if key != "interior":            # (tools: no star, no trash)
+                self._pin(b, t.key, in_use)
             grid.addWidget(b, i // 3, i % 3)
         # the last card: EVERY type, in a window (favourites — 0.17.0). A
         # card as big as the types', where the eye already is: the small
         # «★ All N…» beside the title went unseen (his note, 2026-11-02)
-        m = self._card(QSize(84, 86), MORE_CSS)
+        m = self._card(STRIP_CARD, MORE_CSS)
         m.setIcon(more_icon())
-        m.setIconSize(QSize(40, 40))
+        m.setIconSize(QSize(34, 34))
         m.setText(tr("More") + ("  •" if self._new else ""))
         m.setToolTip(tr("Every type ({n}) — the star puts one on this strip",
                         n=n) + ("  ·  " + tr("New types")
@@ -4536,8 +5316,14 @@ class LibraryPanel(QWidget):
         m.setCursor(Qt.PointingHandCursor)
         m.clicked.connect(lambda _c=False: self.open_all())
         at = 0 if rolled else len(cards)
-        grid.addWidget(m, at // 3, at % 3)
-        self.more_card = m
+        if key == "interior":                # every tool is there already
+            m.deleteLater()
+            for c in range(3):
+                grid.setColumnStretch(c, 1)
+                grid.setColumnMinimumWidth(c, STRIP_CARD.width())
+        else:
+            grid.addWidget(m, at // 3, at % 3)
+        self.more_card = m if key != "interior" else None
         if rolled:
             holder = QWidget()
             holder.setLayout(grid)
@@ -4561,6 +5347,8 @@ class LibraryPanel(QWidget):
             except Exception:  # noqa: BLE001 — no extra bars, the rest stays
                 more = ()
         for part in shelf.parts + more:
+            if part.window:                  # (its window's alone)
+                continue
             if part.show is not None and not part.show(opts):
                 continue
             lab = QLabel(part.label)
@@ -4576,6 +5364,11 @@ class LibraryPanel(QWidget):
                 continue
             if part.kind == "icons":
                 self.body_lay.addLayout(self._icon_chips(part, opts))
+                continue
+            if part.kind == "swatch":
+                self.body_lay.addWidget(Swatches(
+                    part.choices, opts.get(part.key),
+                    lambda v, k=part.key: self.on_pick(self.key, {k: v})))
                 continue
             row = QHBoxLayout()
             row.setSpacing(4)
@@ -4780,19 +5573,22 @@ class AllTypesDialog(QDialog):
 
     def _card(self, k, t, mine, on: bool, fav: bool) -> Card:
         from .i18n import tr
-        b = Card(QSize(104, 108))
+        b = Card(ALL_CARD)
+        from . import cardstyle as CS
         if mine is not None:
-            b.setIcon(your_icon(self.key, mine))
-            b.setIconSize(QSize(52, 52))
-            b.setText(_two_lines(mine["name"], 13))
+            b.setIcon(CS.card_of(your_icon(self.key, mine),
+                                 ("yours", self.key, repr(mine))))
+            text = _two_lines(mine["name"], 13)
+            b.setIconSize(ALL_PIC2 if "\n" in text else ALL_PIC)
+            b.setText(text)
             ch = {TYPE_OPT[self.key]: mine["id"]}
         else:
-            b.setIcon(picture(t.pic))
+            b.setIcon(CS.card_picture(t.pic, tab=self.key))
             soon = t.set is None
             text = (t.label + "\nsoon" if soon
                     else _two_lines(tr(t.label), 14))
-            b.setIconSize(QSize(52, 52) if "\n" in text else QSize(64, 64))
-            b.setText(text)
+            b.setIconSize(ALL_PIC2 if "\n" in text else ALL_PIC)
+            b.setText(text.replace("&", "&&"))
             if soon:
                 b.setEnabled(False)
                 b.setToolTip(tr("Coming soon — the library keeps growing"))
@@ -4821,9 +5617,9 @@ class AllTypesDialog(QDialog):
     def _new_card(self) -> Card:
         from .i18n import tr
         # the strip's «Add» card, larger (the «More» look: one sign)
-        b = Card(QSize(104, 108), MORE_CSS)
+        b = Card(ALL_CARD, MORE_CSS)
         b.setIcon(more_icon())
-        b.setIconSize(QSize(44, 44))
+        b.setIconSize(QSize(40, 40))
         b.setText(tr("Add"))
         b.setCursor(Qt.PointingHandCursor)
         b.setToolTip(new_type_tip(self.key))

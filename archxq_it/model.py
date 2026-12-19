@@ -46,6 +46,7 @@ LEVEL_PARTS = (("slabs", "Slabs", ("slab",)),
                ("ramps", "Ramps & stairs", ("ramp", "stair")),
                ("guards", "Low walls & guards", ("guard",)),
                ("glazing", "Grids", ("glazing",)),
+               ("drapery", "Curtains & blinds", ("drapery",)),
                # the host's guide lines drawn on that level (at its height)
                # — set aside in «guides_off» while off (his ask, 2026-10-12:
                # one floor's guides cluttered the next)
@@ -302,6 +303,11 @@ def load(raw) -> dict:
                + doc["openings"]}
         doc["built"] = sorted({str(x) for x in raw["built"]} & ids)
     _settle_owners(doc)
+    from .roofbeams import settle as _settle_beam_roofs
+    _settle_beam_roofs(doc)       # a roof on beams: their top, as they are
+    # the roofs round a TOWER: cut at its round wall (rooftower, 09/12)
+    from .rooftower import settle as _settle_towers
+    _settle_towers(doc)
     if isinstance(raw.get("hidden_ids"), list):
         doc["hidden_ids"] = sorted({str(x) for x in raw["hidden_ids"]})
     if raw.get("hidden_layers"):
@@ -760,7 +766,60 @@ _ST_LABEL = {"column": "Column", "beam": "Beam", "slab": "Slab",
              "footing": "Footing", "roof": "Roof", "ramp": "Ramp",
              "stair": "Stair", "guard": "Low wall", "glazing": "Grid",
              "street": "Street", "profile": "Profile", "copy": "Copies",
-             "shaped": "Adopted", "panel": "Pattern panel"}
+             "shaped": "Adopted", "panel": "Pattern panel",
+             "drapery": "Curtain"}
+#: INTERIOR ▸ a curtain's / a blind's choices and sizes kept (interior.py,
+#: C1 16/12/2026 — here, without Qt; the first choice = the usual one)
+#: the headings (a card each), the sets made of them, the blinds
+_DRAPE_HEADS = ("wave", "pinch", "box", "inverted", "pencil", "eyelet",
+                "pocket", "tab")
+_DRAPE_SETS = ("sheer", "blackout", "double", "boxed", "tied", "cafe")
+#: C3 (blinds.py): those that go up, shutters; those drawn aside
+_DRAPE_UPS = ("roller", "dual", "roman", "venetian", "alu", "honeycomb",
+              "shutters")
+_DRAPE_DROPS = ("vertical", "panel")
+_DRAPE_KINDS = _DRAPE_HEADS + _DRAPE_SETS + _DRAPE_UPS + _DRAPE_DROPS
+_DRAPE_COLORS = ("linen", "white", "sand", "grey", "charcoal", "blue",
+                 "teal", "green", "mustard", "terracotta", "rose", "wine")
+_DRAPE_CHOICES = {"room": ("in", "out"), "leaves": ("auto", "one", "two"),
+                  "stack": ("left", "right"), "top": ("ceiling", "above",
+                                                       "height"),
+                  "bottom": ("floor", "sill"), "cloth": ("opaque", "sheer"),
+                  "sheer": ("front", "behind"), "color": _DRAPE_COLORS,
+                  "scolor": ("white",) + tuple(
+                      c for c in _DRAPE_COLORS if c != "white"),
+                  "track": ("white", "black", "silver", "brass",
+                            "bronze", "wood"),
+                  # (a set's heading; the others ARE one)
+                  "head": ("auto",) + _DRAPE_HEADS,
+                  "rail": ("track", "rod"),
+                  "finial": ("ball", "cap", "point", "none"),
+                  "pelmet": ("none", "box", "valance"),
+                  "boxc": ("white", "fabric", "wood", "black"),
+                  "mount": ("auto", "in", "out"),
+                  # the blinds' (C3)
+                  "slatc": ("white", "ivory", "silver", "grey", "charcoal",
+                            "black", "birch", "oak", "honey", "cherry",
+                            "walnut", "wenge"),
+                  "ladder": ("cord", "tape"), "strips": ("no", "yes"),
+                  "cassette": ("none", "box"),
+                  # (C4: along a wall, round its corner)
+                  "span": ("window", "wall", "corner"),
+                  "units": ("auto", "1", "2", "3", "4")}
+#: (lowest, highest, usual)
+_DRAPE_SIZES = {"opened": (0.0, 1.0, 0.30), "sopen": (0.0, 1.0, 0.0),
+                "ext": (0.0, 3.0, 0.20), "full": (1.3, 3.0, 2.0),
+                "gap": (-0.05, 1.0, 0.01), "above": (0.0, 2.0, 0.12),
+                # (off the wall: the cloth's middle — more by itself when a
+                # moulding is in its way: interior.hung)
+                "off": (0.03, 1.0, 0.10), "zt": (0.3, 12.0, 2.50),
+                "cover": (0.15, 1.0, 0.50), "tieh": (0.2, 3.0, 0.95),
+                "boxh": (0.05, 1.0, 0.18),
+                # (how much one sees between the slats: 0 closed, 1 flat)
+                "tilt": (0.0, 1.0, 0.65), "slat": (0.015, 0.30, 0.05),
+                "wide": (0.25, 2.0, 0.70),
+                # along a wall: left free at its two ends
+                "endl": (0.0, 60.0, 0.0), "endr": (0.0, 60.0, 0.0)}
 #: a grid's choices / sizes kept (glazing.py — here, without Qt); the open
 #: kinds (a cobogó, a lattice, slats) since 2026-10-27, cells from 3 cm
 _GLAZ_CHOICES = {"place": ("void", "free", "window"),
@@ -1183,8 +1242,14 @@ def _structure(raw, level_ids: set,
     slab_types = slab_types or {}
     profile_ids = profile_ids or set()
     for e in raw if isinstance(raw, list) else []:
-        if not isinstance(e, dict) or e.get("type") not in _ST_LABEL \
+        if not isinstance(e, dict) \
                 or str(e.get("level")) not in level_ids:
+            continue
+        if e.get("type") not in _ST_LABEL:
+            # an element of a NEWER ArchXQ: kept aside, untouched — before
+            # (16/12/2026) it was dropped in silence, gone at the next save
+            if lost is not None and e.get("type"):
+                lost.append({"part": "structure", "rec": e})
             continue
         t = e["type"]
         try:
@@ -1212,6 +1277,10 @@ def _structure(raw, level_ids: set,
                 h = e.get("height", "level")
                 rec["height"] = "level" if h == "level" else \
                     min(max(float(h), 0.2), 50.0)
+                # STANDING ON ITS LEVEL'S ROOF (R5, 07/12/2026 — onroof.py):
+                # its base and height from the roof's top; none: its floor
+                if e.get("on") == "roof":
+                    rec["on"] = "roof"
                 # its base and capital (column_orders.py): none, no key
                 from . import profiles as PF
                 if e.get("cbase") in PF.COLUMN_BASES[1:]:
@@ -1376,9 +1445,17 @@ def _structure(raw, level_ids: set,
                     continue
                 kind = e.get("kind") if e.get("kind") in (
                     "gable", "hip", "flat", "shed", "hidden",
-                    # (0.15.0, B6 — rectangles)
-                    "butterfly", "mansard") else "flat"
-                if kind != "flat" and len(cs) != 4:
+                    # (0.15.0, B6 — rectangles; R3 06/12/2026: a profile)
+                    "butterfly", "mansard", "profile",
+                    # (R4, 07/12/2026: a canopy, a pergola — canopy.py)
+                    "canopy",
+                    # (T, 09/12/2026: a round room's — rooftower.py)
+                    "tower") else "flat"
+                if kind == "canopy" and len(cs) != 4:
+                    kind = "flat"
+                if kind == "tower" and len(cs) < 12:
+                    kind = "hip"             # (a tower is round)
+                if kind not in ("flat", "canopy", "tower")                         and len(cs) != 4:
                     # a pitched roof: a rectangle — or a hip / gable one
                     # over an L (roof_l.py, 2026-10-16) or any other plan
                     # (roof_any.py, 0.12.0)
@@ -1410,11 +1487,16 @@ def _structure(raw, level_ids: set,
                            pt=min(max(float(e.get("pt", 0.15)), 0.05), 1.0),
                            # on the walls, or at its own height (a lean-to
                            # — Badis, 2026-10-18)
-                           zmode="own" if e.get("zmode") == "own"
-                           else "walls",
+                           zmode=e["zmode"] if e.get("zmode") in (
+                               "own", "beams") else "walls",
                            zh=min(max(float(e.get("zh", 2.50)), 0.5), 50.0),
                            # a mansard's break: its steep part's height
                            mh=min(max(float(e.get("mh", 1.20)), 0.3), 6.0))
+                # «Over the walls» on walls of their OWN height round it (a
+                # 2.6 m garage on a 3 m level — 12/12/2026): their top over
+                # the level's floor; none = the level's wall tops
+                if e.get("wtop") is not None and rec["zmode"] == "walls":
+                    rec["wtop"] = min(max(float(e["wtop"]), 0.5), 50.0)
                 # a gable's other side at a slope of its own (Marec,
                 # 2026-11-02): none = both sides at «slope»
                 if e.get("slope2") is not None:
@@ -1424,14 +1506,77 @@ def _structure(raw, level_ids: set,
                 if e.get("eave2") is not None \
                         and abs(float(e["eave2"])) > 1e-6:
                     rec["eave2"] = min(max(float(e["eave2"]), -5.0), 5.0)
-                # its LAYERS, top → bottom (PLANO_TELHADO_CAMADAS, his OK
-                # 2026-11-02): as a slab's, ``t`` their sum
-                _slab_layers(rec, e, {})
-                # its core LIGHT-FRAMED: rafters (step 2b, as a wall's)
-                from .framing import clean_frame
-                fr = clean_frame(e.get("frame"))
-                if fr is not None:
-                    rec["frame"] = fr
+                # «Covering: Glass» (PLANO_TELHADOS_2 R2, 05/12/2026): its
+                # grid, colours, opaque panels, ends — none: a solid roof
+                from .roofglass import clean as _glass_clean
+                # a PROFILE roof (R3, 06/12/2026 — roofprofile): its
+                # section, bays, each slope's covering; the glass settings
+                # kept while a slope or its ends are glass
+                from . import roofprofile as _RPF
+                prof = _RPF.clean(dict(e, kind=kind, corners=cs))
+                ge = e
+                if kind == "tower":           # (no glass on a tower)
+                    ge = {k: v for k, v in e.items() if k != "cover"}
+                if kind == _RPF.KIND:
+                    ge = dict(e, cover="glass") if _RPF.uses_glass(prof) \
+                        else {k: v for k, v in e.items() if k != "cover"}
+                rec.update(_glass_clean(ge))
+                rec.update(prof)
+                # its METAL SHEETS (R3 lot 4, 06/12/2026 — roofmetal):
+                # every slope, some of them (mixed), their real ribs
+                from .roofmetal import clean as _metal_clean
+                rec.update(_metal_clean(dict(e, kind=kind, corners=cs,
+                                             **prof)))
+                # a TOWER's (T, 09/12/2026 — rooftower): its form, its
+                # sides (smooth or faceted), its finial, tiles or metal
+                if kind == "tower":
+                    from .rooftower import clean as _tower_clean
+                    rec.update(_tower_clean(dict(e, kind=kind)))
+                    if e.get("cover") == "metal":
+                        rec["cover"] = "metal"
+                # its OPENINGS and ROOF WINDOWS (R1, 05/12/2026 — roofcut)
+                from .roofcut import clean as _cuts_clean
+                rec.update(_cuts_clean(e))
+                # its GUTTERS and DOWNPIPES (R6, 05/12/2026 — roofdrain)
+                from .roofdrain import clean as _drain_clean
+                rec.update(_drain_clean(e))
+                # ON BEAMS (PLANO_TELHADO_TORRE_VIGAS V, 09/12/2026 —
+                # roofbeams): their top, their width, its gable ends, the
+                # sides against the house
+                from .roofbeams import clean as _beams_clean
+                bk = _beams_clean(e)
+                if bk and rec.get("cover") == "glass":
+                    bk.pop("gend", None)     # (a glass roof's own ends)
+                rec.update(bk)
+                if rec.get("cover") == "glass" and kind != _RPF.KIND:
+                    pt = _pattern_kept(e)        # its grid a pattern (Pro)
+                    if pt is not None:
+                        rec["pattern"] = pt
+                if kind == "tower":
+                    # (T: nothing cut through a tower's cone — the bar's
+                    # modes hide; its ring gutter T-L2)
+                    for k in ("holes", "rwin", "chim", "dorm", "sol",
+                              "mslopes", "mribs", "msheet", "pattern",
+                              "ow", "gend"):
+                        rec.pop(k, None)
+                if kind == "canopy":
+                    # a CANOPY (R4): its own keys over a roof's — always
+                    # at its own height, none of a roof's coverings
+                    from . import canopy as _CN
+                    for k in ("cover", "mslopes", "mribs", "msheet",
+                              "holes", "rwin", "gtr", "dpa", "pattern"):
+                        rec.pop(k, None)
+                    cs = _CN.ccw(cs)
+                    rec.update(_CN.clean(dict(e, corners=cs)), corners=cs)
+                else:
+                    # its LAYERS, top → bottom (PLANO_TELHADO_CAMADAS, his
+                    # OK 2026-11-02): as a slab's, ``t`` their sum
+                    _slab_layers(rec, e, {})
+                    # its core LIGHT-FRAMED: rafters (step 2b, as a wall's)
+                    from .framing import clean_frame
+                    fr = clean_frame(e.get("frame"))
+                    if fr is not None:
+                        rec["frame"] = fr
             elif t == "ramp":              # a «Building element» (ramps.py)
                 rec.update(start="terrain" if e.get("start") == "terrain"
                            else "level",
@@ -1767,6 +1912,29 @@ def _structure(raw, level_ids: set,
                     rec["op"] = str(e.get("op") or "")
                     if not rec["op"]:
                         continue
+            elif t == "drapery":            # Interior ▸ Curtains (interior.py)
+                rec["op"] = str(e.get("op") or "")
+                if e.get("wall"):                      # along it (C4)
+                    rec.update(wall=str(e["wall"]),
+                               pos=float(e.get("pos") or 0.0))
+                elif not rec["op"]:
+                    continue
+                if e.get("kind") not in _DRAPE_KINDS:
+                    raise ValueError("a newer kind")   # (kept aside)
+                rec["kind"] = e["kind"]
+                for k, allowed in _DRAPE_CHOICES.items():
+                    rec[k] = e.get(k) if e.get(k) in allowed else allowed[0]
+                for k, (lo, hi, dv) in _DRAPE_SIZES.items():
+                    try:
+                        rec[k] = min(max(float(e.get(k, dv)), lo), hi)
+                    except (TypeError, ValueError):
+                        rec[k] = dv
+                # blinds side by side: each one's own height (C3)
+                got = e.get("opens")
+                if isinstance(got, (list, tuple)) and 0 < len(got) <= 12 \
+                        and all(isinstance(x, (int, float)) for x in got):
+                    rec["opens"] = [min(max(float(x), 0.0), 1.0)
+                                    for x in got]
             else:                                   # footing
                 kind = "strip" if e.get("kind") == "strip" else "pad"
                 rec.update(kind=kind, w=min(max(float(e["w"]), 0.1), 10.0),
@@ -1978,6 +2146,12 @@ def new_elements(structure: list[dict], recs: list[dict]) -> list[dict]:
     for r in recs:
         label = "Boundary wall" if r["type"] == "guard" and \
             r.get("kind") == "boundary" else _ST_LABEL[r["type"]]
+        if r["type"] == "roof" and r.get("kind") == "canopy":
+            # (R4: a canopy, a pergola — never «Roof 31»)
+            label = "Pergola" if r.get("ccov") == "slats" else "Canopy"
+        if r["type"] == "drapery" \
+                and r.get("kind") in _DRAPE_UPS + _DRAPE_DROPS:
+            label = "Shutters" if r["kind"] == "shutters" else "Blind"
         k = count.get(label, 1)
         while f"{label} {k}" in names:
             k += 1

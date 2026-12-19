@@ -21,7 +21,8 @@ import copy
 from . import model
 
 #: the structure copied with its level
-COPIED = ("column", "beam", "slab", "guard")   # (a balcony's low wall too)
+COPIED = ("column", "beam", "slab", "guard",   # (a balcony's low wall too)
+          "glazing", "drapery")                # (16/12/2026: left behind)
 
 
 def repeat(doc: dict, level_id: str, n: int) -> tuple[dict, list[str], list]:
@@ -112,6 +113,15 @@ def _same_element(a: dict, b: dict) -> bool:
             return _near((a["x"], a["y"]), (b["x"], b["y"])) \
                 and abs(float(a.get("angle", 0)) - float(b.get("angle", 0))) \
                 < 1.0
+        if t in ("glazing", "drapery") and (a.get("op") or b.get("op")):
+            if t == "drapery":
+                from .interior import same_place
+                return same_place(a, b)
+            return a.get("op") == b.get("op") \
+                and a.get("place") == b.get("place")
+        if t == "glazing":                  # a free one: its two points
+            return (_near(a["a"], b["a"]) and _near(a["b"], b["b"])) or \
+                (_near(a["a"], b["b"]) and _near(a["b"], b["a"]))
         if t == "guard":
             pa, pb = a["pts"], b["pts"]
             return len(pa) == len(pb) and all(_near(p, q)
@@ -265,7 +275,7 @@ def _copy(doc: dict, level_id: str, targets: list, new_levels: list,
         for w, m in zip(new_src, made_w):
             wmap[w["id"]] = m["id"]
         by_id_w = {w["id"]: w for w in src_w}
-        add_o = []
+        add_o, from_o, omap = [], [], {}
         for o in src_o:
             rec = dict(bare(o), wall=wmap[o["wall"]])
             if o["wall"] in flip:            # into a wall that was there
@@ -273,14 +283,20 @@ def _copy(doc: dict, level_id: str, targets: list, new_levels: list,
                 if flip[o["wall"]] and w.get("kind", "line") == "line":
                     L = math.dist(w["a"], w["b"])
                     rec["pos"] = round(L - float(o["pos"]), 4)
-                if any(x["wall"] == rec["wall"] and x["kind"] == o["kind"]
-                       and abs(float(x["pos"]) - float(rec["pos"])) <= SAME
-                       and abs(float(x["w"]) - float(o["w"])) <= SAME
-                       for x in ops):
+                hit = next((x for x in ops if x["wall"] == rec["wall"]
+                            and x["kind"] == o["kind"]
+                            and abs(float(x["pos"]) - float(rec["pos"]))
+                            <= SAME and abs(float(x["w"]) - float(o["w"]))
+                            <= SAME), None)
+                if hit is not None:
                     there += 1
+                    omap[o["id"]] = hit["id"]
                     continue
             add_o.append(rec)
-        ops += model.new_openings(ops, add_o)
+            from_o.append(o["id"])
+        made_o = model.new_openings(ops, add_o)
+        ops += made_o
+        omap.update(zip(from_o, (m["id"] for m in made_o)))
         new_s = []
         tgt_w = [w for w in walls if w["level"] == nid]
         for e in src_s:
@@ -290,6 +306,21 @@ def _copy(doc: dict, level_id: str, targets: list, new_levels: list,
                         e, {"type": "slab", "corners": loop}):
                     e = dict(e, corners=loop)
                     refitted += 1
+            if e.get("type") == "drapery" and e.get("wall"):
+                # a curtain along a wall: on the COPY of it (C4)
+                if e["wall"] not in wmap:
+                    continue
+                w, pos = by_id_w[e["wall"]], float(e.get("pos") or 0.0)
+                if flip.get(e["wall"]) and w.get("kind", "line") == "line":
+                    pos = math.dist(w["a"], w["b"]) - pos
+                e = dict(e, wall=wmap[e["wall"]], pos=round(pos, 4),
+                         op=omap.get(e.get("op"), ""))
+            elif e.get("op") and e.get("type") in ("glazing", "drapery"):
+                # a grid, a curtain: on the COPY of its opening (16/12/2026
+                # — it kept the source's, and stood on the lower floor's)
+                if e["op"] not in omap:
+                    continue
+                e = dict(e, op=omap[e["op"]])
             if any(_same_element(e, h) for h in have_s):
                 there += 1
             else:
