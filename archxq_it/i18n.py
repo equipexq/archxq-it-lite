@@ -378,6 +378,22 @@ def N_(text: str) -> str:
     return text
 
 
+def tr_name(name) -> str:
+    """A NAME kept in the project (a layer's «Plaster», «Core»), shown in
+    the current language when it is one of ours; one the user typed is
+    shown as typed. The record keeps the English (Julio #139, 21/12/2026:
+    «Plaster» in a Portuguese window)."""
+    return tr(name) if isinstance(name, str) and name else (name or "")
+
+
+def core_label(name) -> str:
+    """A core layer's part: «Core» alone when it is called «Core» (not
+    «Núcleo (núcleo)»), else «‹its name› (core)»."""
+    if not name or name == "Core":
+        return tr("Core")
+    return tr("{name} (core)", name=tr_name(name))
+
+
 def tr(text: str, **values) -> str:
     """``text`` in the current language; ``{name}`` filled from ``values``."""
     if _lang is None:

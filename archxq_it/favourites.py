@@ -35,7 +35,11 @@ DEFAULTS = {"window": ("sliding", "casement", "fixed", "fixed_hinged", "sash",
             # (one of each family in sight, the rest in «More» — the
             # sections came 24/11/2026)
             "column": ("rect", "round", "round_tuscan", "sq_tuscan",
-                       "cL", "cT", "cX", "cHEB200")}
+                       "cL", "cT", "cX", "cHEB200"),
+            # Interior ▸ Ceilings (20/12/2026): two of each group in sight
+            "fceiling": ("double_step", "gold_steps", "open_cove",
+                         "floating", "wood_frame", "slatted", "diamonds",
+                         "circles")}
 
 
 def N_(text: str) -> str:
@@ -114,6 +118,18 @@ CATS = {
                 (N_("Open (cobogó)"), ("square", "diamond", "lattice",
                                        "vslats", "hslats")),
                 (N_("Security"), ("bars",))),
+    # (the groups of ceilings.PRESETS — kept in step with it)
+    "fceiling": ((N_("Classic"), ("single_step", "double_step", "gold_steps",
+                                  "stepped_corners", "coffered", "dome", "crowned", "rosette",
+                                  "chandelier", "crowned_coffers")),
+                 (N_("Modern"), ("pocket", "shadow_gap", "open_cove",
+                                 "double_cove",
+                                 "rounded_cove", "floating", "wave",
+                                 "oval")),
+                 (N_("Wood & panel"), ("wood_frame", "slatted",
+                                       "wood_border", "two_tone")),
+                 (N_("Geometric"), ("diamonds", "diamond", "star",
+                                    "circles"))),
     "drapery": ((N_("Curtains"), ("wave", "pinch", "box", "inverted",
                                   "pencil", "eyelet", "pocket", "tab")),
                 (N_("Ready-made"), ("sheer", "blackout", "double", "boxed",

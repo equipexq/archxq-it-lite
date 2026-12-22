@@ -1,5 +1,19 @@
 # Changelog — ArchXQ IT Lite
 
+## 0.18.1
+
+**Fixes: Explode, copies pasted, and what you hide stays hidden.** Several ArchXQ elements explode in one go into plain geometry, walls copied with Ctrl+C / Ctrl+V are ArchXQ's, what you hide stays hidden, and smaller fixes in the panels. Tested with IngeTrazo 0.6.6. Your projects open as before.
+
+- **FIX: explode several elements at once.** Select walls (a whole level if you like) and IngeTrazo's **Explode Group**: each one becomes plain faces, as when exploded one by one. Before, exploding several together was taken as deleting them — in a project made with the Pro, their doors and windows went with them. (Reported by a customer.)
+- **FIX: your own group over ArchXQ elements.** Elements you put in a group of your own become **plain groups** inside it — nothing of ArchXQ left in them; one Ctrl+Z undoes both. Before, they were taken as deleted but kept ArchXQ's tag, and came out of your group as elements nothing followed.
+- **FIX: walls and columns copied with Ctrl+C / Ctrl+V are ArchXQ's.** A copy pasted with IngeTrazo's Copy and Paste was never read as a copy: it looked right, but the first change to the original — a wall's type picked in the library, say — made the copied walls disappear. Pasted copies are now elements of their own, like copies made with the Move tool. A file that already holds such a copy turns it into ArchXQ's when it opens.
+- **FIX: hidden in IngeTrazo's Browser stays hidden.** A wall or any ArchXQ element hidden with the eye of IngeTrazo's own **Browser** (or its **Hide** command) came back the next time ArchXQ refreshed the view — after a change, or a level picked. It now stays hidden, through every change, exactly as with the eye of ArchXQ's own list, and it is shown again from either one. (Reported by a customer.)
+- **FIX: the Material tab shows the layers you just added.** In a wall's window, finishes added on the **Layers** tab did not show on the **Material** tab until the window was applied — it still said «Wall» alone, and there was no way to pick the plaster's colour apart from the core's. The Material tab now follows the layers as you edit them: each finish is there at once, by its name, what you picked stays, and **Apply** or **OK** stores the layers and their materials together. The list of parts is always there, with one part too.
+- **FIX: the panel's divider stays where you put it.** On ArchXQ's tab on the right, the line between the library and the list of the model jumped back down each time the library was shown again — clicking an eye in the list was enough — and the list was squeezed under the cards. Once you drag it, it stays, until you pick something else. (Reported by a customer.)
+- **FIX: a tool you pick shows its library.** With IngeTrazo 0.6.6 another tab of the panel on the right — **Render** — could stay in front of ArchXQ's, hiding the library. A tool or a method you pick now always brings ArchXQ's tab to the front.
+- **FIX: Portuguese and German, two places in English.** The names of the layers ArchXQ gives — **Plaster**, **Core** — now show in your language on the Layers and Material tabs (a name you type is kept as you typed it), and the box **«Use for all…»** under the materials is translated again.
+- **A project made in the Pro with its new designed ceilings** opens in the Lite with them shown and kept.
+
 ## 0.18.0
 
 **Faster, with new library cards — and IngeTrazo no longer closes with several views.** Clicks, walls and IngeTrazo's own commands answer much sooner, the library's cards are redrawn, and a crash with IngeTrazo's split views is gone. Tested with IngeTrazo 0.6.6. Your projects open as before.

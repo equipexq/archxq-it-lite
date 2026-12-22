@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (QButtonGroup, QDialog, QFrame, QGridLayout,
                                QScrollArea, QSlider, QToolButton, QToolTip,
                                QVBoxLayout, QWidget)
 
+from . import ceilings as CE
 from . import edition
 from . import favourites as FV
 from . import markets as MK
@@ -2084,7 +2085,16 @@ CATALOG = {
         Type("drapery", "Curtains & blinds", "drape_tool",
              {"tool": "drapery"},
              "Curtains and blinds on the windows and doors — pick one, then "
-             "click the window"),), ()),
+             "click the window"),
+        # (PLANO_FORROS.md F1, 20/12/2026)
+        Type("fceiling", "Ceilings", "ceil_tool", {"tool": "fceiling"},
+             "Designed ceilings — steps, coves, wood, figures: pick one, "
+             "then click inside a room")), ()),
+    # FEATURE CEILINGS (ceilings.py): a card sets its model; a click in a
+    # room fills it, wall to wall — it follows the walls
+    "fceiling": Shelf("Ceilings", tuple(
+        Type(k, lbl, "ceil_" + k, {"kind": k}, tip)
+        for _g, k, lbl, tip, _s in CE.PRESETS), ()),
     # CURTAINS & BLINDS (interior.py): a card sets its model; the rest is
     # by itself (interior.place)
     "drapery": Shelf("Curtains & blinds", (
@@ -3665,6 +3675,15 @@ def _drape_flat(p) -> None:
     p.drawLine(8, 12, 88, 12)
 
 
+def _ceil_flat(p) -> None:
+    """A stepped ceiling seen from below (cardiso draws the real one)."""
+    p.setPen(_pen(INK, 3))
+    p.drawRect(10, 10, 76, 76)
+    p.setPen(_pen(ACCENT, 3))
+    p.drawRect(24, 24, 48, 48)
+    p.drawRect(36, 36, 24, 24)
+
+
 def _street(p) -> None:
     """A street seen from above: its asphalt, a curb and a sidewalk each
     side, a corner turning round into a side street."""
@@ -3795,6 +3814,7 @@ PICS = {
         "pocket", "tab", "sheer", "blackout", "double", "boxed", "tied",
         "cafe", "roller", "dual", "roman", "venetian", "alu", "honeycomb",
         "vertical", "panel", "shutters")},
+    **{"ceil_" + k: _ceil_flat for k in ("tool", *CE.BY_KEY)},
     "street": _street,
     **{f"profile_{k}": (lambda p, k=k: _profile(p, k)) for k in PF.NATIVE},
     **({} if edition.lite() else {
@@ -5250,11 +5270,14 @@ class LibraryPanel(QWidget):
             if picked > 1 else
             tr("Click a type to change the {what} selected", what=picked)
             if picked else
-            tr("Pick a tool — its models open in a window")
+            tr("Pick a tool — its models come on this strip")
             if key == "interior" else
             tr("Pick a model, then click the window — it finds its place by "
                "itself")
             if key == "drapery" else
+            tr("Pick a model, then click inside a room — it fills it, wall "
+               "to wall, and follows the walls")
+            if key == "fceiling" else
             tr("Pick a type, then click where it starts — sizes and levels: "
                "the button below")
             if apart else

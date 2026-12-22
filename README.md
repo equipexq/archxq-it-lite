@@ -50,7 +50,7 @@ kept: the Lite never removes what it cannot edit.
 
 The Pro adds everything a whole project needs: **doors and windows,
 slabs, beams, footings, roofs, stairs and ramps, low walls and railings,
-grid walls, curtains and blinds**, textures on every material, rooms, **plan, section and
+grid walls, curtains and blinds, designed ceilings**, textures on every material, rooms, **plan, section and
 elevation sheets with PDF and DXF export**, a clean plan of your levels as
 a PDF or a picture (the Reference Generator), walls traced over a DXF or a
 PDF, paving and streets, quantities — and updates for every new IngeTrazo

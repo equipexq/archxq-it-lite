@@ -11,7 +11,7 @@ from __future__ import annotations
 import importlib
 import sys
 
-__version__ = "0.18.0-lite"
+__version__ = "0.18.1-lite"
 
 _instance = None
 

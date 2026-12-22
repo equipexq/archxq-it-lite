@@ -49,13 +49,13 @@ TOP_GAP = 0.01
 ROUND_SEGS = 24         # a round column's sides
 TYPES = ("column", "beam", "slab", "footing", "roof", "ramp", "stair",
          "guard", "glazing", "street", "profile", "copy", "shaped", "panel",
-         "drapery")
+         "drapery", "fceiling")
 LABEL = {"column": "Column", "beam": "Beam", "slab": "Slab",
          "footing": "Footing", "wall": "Wall", "roof": "Roof",
          "ramp": "Ramp", "stair": "Stair", "guard": "Low wall",
          "glazing": "Grid", "street": "Street", "profile": "Profile",
          "copy": "Copies", "shaped": "Adopted", "panel": "Pattern panel",
-         "drapery": "Curtain"}
+         "drapery": "Curtain", "fceiling": "Feature ceiling"}
 
 
 # ---- levels ------------------------------------------------------------------------
@@ -907,6 +907,9 @@ def why_not(e: dict) -> str | None:
         elif t == "drapery":               # Interior ▸ Curtains (interior.py)
             from .interior import why_not as drape_why
             return drape_why(e)
+        elif t == "fceiling":              # Interior ▸ Ceilings (ceilings.py)
+            from .ceilings import why_not as ceiling_why
+            return ceiling_why(e)
         elif t == "street":              # «Surroundings» (streets.py)
             try:
                 from .streets import why_not as street_why
@@ -7260,7 +7263,9 @@ def elements_live(doc: dict, elevations, ids, direct: bool = True) -> dict:
     slabs = any(e["type"] in ("slab", "guard", "roof") for e in mine)
     # (a glass grid in an Opening: its opening and wall)
     # (a profile too: a room's walls are its path, its doors cut it)
-    glaz = any(e["type"] in ("glazing", "profile", "copy", "drapery")
+    # (a feature ceiling: its room's walls, the ceilings over it)
+    glaz = any(e["type"] in ("glazing", "profile", "copy", "drapery",
+                             "fceiling")
                for e in mine)
     # every SLAB stays in: the level above's slab sets where a column «to
     # the slab» stops (levels_info) — without it the live column jumped up
@@ -7801,6 +7806,11 @@ def build(doc: dict, elevations, only: set | None = None) -> list[dict]:
         for r in (e for e in els if e["type"] == "drapery" and not skip(e)):
             from . import interior as IN
             out.append(_el(r, lid, IN.faces(r, doc, info)))
+        # feature ceilings (ceilings.py): in their rooms, found again from
+        # the walls — they follow them
+        for r in (e for e in els if e["type"] == "fceiling" and not skip(e)):
+            from . import ceilings as CE
+            out.append(_el(r, lid, CE.element_faces(r, doc, info)))
         # streets (streets.py, Pro): ALL the level's together — where two
         # meet, the corner is turned round; each keeps its part
         sts_ = [e for e in els if e["type"] == "street"]

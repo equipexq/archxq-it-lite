@@ -105,9 +105,10 @@ def struct_only(old: dict, new: dict):
                 or (t == "footing" and e.get("kind") == "strip"
                     and lv in strips) \
                 or (t == "profile" and lv in lids) \
-                or t == "drapery" \
+                or t in ("drapery", "fceiling") \
                 or (_on_beams(e) and lv in lids):
             # (a curtain: the ceiling over it, the columns, the mouldings)
+            # (a feature ceiling: the slab over it, a plain ceiling)
             # (a roof ON BEAMS: on them, its downpipes down the columns)
             out.add(e["id"])
     return out
@@ -431,7 +432,11 @@ def walls_near(old: dict, new: dict, boxes: dict, els: dict | None = None):
     for e in new.get("structure") or []:
         if e.get("id") is None:
             return None
-        if (e.get("level") in lids and near(e)) or e.get("cwall") in swap \
+        # (a feature ceiling: its room is the walls' — a wall far off may
+        # close it or open it)
+        if (e.get("level") in lids
+                and (near(e) or e.get("type") == "fceiling")) \
+                or e.get("cwall") in swap \
                 or (e.get("type") in ("glazing", "drapery")
                     and e.get("op") in ops):
             out.add(e["id"])

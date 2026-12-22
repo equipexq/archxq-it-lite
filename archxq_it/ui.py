@@ -963,6 +963,17 @@ class _PlotDoubleClick(QObject):
         return False
 
 
+def _explodes_many(c) -> bool:
+    """IngeTrazo's Explode over SEVERAL groups selected (its own command,
+    ``ExplodeGroupsCommand``) — an explode, never a delete (Peter's #140,
+    21/12/2026)."""
+    try:
+        from core.history import ExplodeGroupsCommand
+    except ImportError:                    # (an older host: one at a time)
+        return False
+    return isinstance(c, ExplodeGroupsCommand)
+
+
 def _project_first(fn):
     """A tool that MAKES something: on a file with no Project, the Project
     dialog comes first (see ``ArchXQ._project_or_ask``); the tool comes out
@@ -1079,8 +1090,7 @@ class ArchXQ:
             self._split.setSizes([int(s) for s in sizes])
         except (TypeError, ValueError):
             self._split.setSizes([380, 200, 240])
-        self._split.splitterMoved.connect(lambda *_: QSettings().setValue(
-            "archxq/dock_split", self._split.sizes()))
+        self._split.splitterMoved.connect(self._split_moved)
         from .icons import brand
         mark = brand()
         try:                        # the XQ mark on its tab (IngeTrazo 0.6.2)
@@ -1305,8 +1315,13 @@ class ArchXQ:
             {k: v[0] for k, v in model._DRAPE_CHOICES.items()
              if k != "room"},
             kind="wave", **{k: v[2] for k, v in model._DRAPE_SIZES.items()})
+        # INTERIOR ▸ ceilings (ceilings.py, ceilingui.py — Pro): the model
+        # the next click in a room hangs
+        from . import ceilings as _CE
+        self.fceiling_opts = {"kind": _CE.DEFAULT_KIND}
         #: the Interior library on the right: "interior" (its tools),
-        #: "drapery" (the curtains), None: not in Interior
+        #: "drapery" (the curtains), "fceiling" (the ceilings), None: not
+        #: in Interior
         self._interior = None
         # the documentation (paper / scale: the project's, to start)
         self.doc_opts = {"paper": None, "scale": "auto", "cut": 1.20,
@@ -2052,9 +2067,21 @@ class ArchXQ:
         methods = ELEMENTS[element].methods
         if methods:
             self.on_method(methods[0].label)
+        self._dock_front()
+
+    def _dock_front(self) -> None:
+        """ArchXQ's tab in front of the tray — a tool or a method picked
+        by the user: its library is there. «Tools ▾» never asked for it
+        (the phases' menu did): with IngeTrazo 0.6.6 the host's «Render»
+        tab came over it and the profiles' library was hidden behind
+        (his screen, 19/12/2026)."""
+        if self.alive and self.active and self._dock is not None \
+                and self._dock.isVisible():
+            self._dock.raise_()
 
     def on_method(self, name: str) -> None:
         self._interior = None
+        self._dock_front()
         # an excavation is its LEVEL's (his rule, 07/11/2026 — the level is
         # sovereign, PLANO_ESCAVACAO_NIVEL.md): its tool works on a basement
         # or the ground floor, never on the Terrain row
@@ -2318,6 +2345,10 @@ class ArchXQ:
             if tab is not None:              # applied: no longer a change
                 tab.start = dict(tab.now)
                 tab.all.setChecked(False)
+                # (its layers are the model's now: the parts it follows
+                # from here are laid over THIS document)
+                tab._doc = self.doc()
+                tab.pending = False
         dlg._apply_now = now
 
     def _again(self, dlg, reopen) -> None:
@@ -5950,6 +5981,7 @@ class ArchXQ:
                 "guard": self.guard_opts,
                 "glazing": self.glazing_opts,
                 "interior": {}, "drapery": self.drapery_opts,
+                "fceiling": self.fceiling_opts,
                 "street": self.street_opts,
                 "paving": self.paving_opts,
                 "profile": self.profile_opts,
@@ -6480,7 +6512,7 @@ class ArchXQ:
                           or bool(ids) and set(ids) != getattr(
                               self, "_sel_by_outliner", None))
         self._library_only(only)
-        if shown and not only:
+        if shown and not only and self._fit_due(lib.key, ids):
             QTimer.singleShot(0, self._fit_library)
 
     def _lib_more(self, lib, ids) -> None:
@@ -6500,6 +6532,24 @@ class ArchXQ:
         pick = max(level or picks, key=lambda p: len(p[1]), default=None)
         if pick is not None:
             lib.set_more(pick[0], lambda s=pick[1]: self.select_these(s))
+
+    def _fit_due(self, key, ids) -> bool:
+        """The library fitted again only for something ELSE shown: the
+        same library re-shown (an eye clicked in the outliner, an edit)
+        keeps the divider where the user dragged it (Julio #137,
+        21/12/2026: the eye pulled it down, the tree squeezed under the
+        cards)."""
+        what = (key, tuple(sorted(str(i) for i in ids or ())))
+        if what != getattr(self, "_fit_what", None):
+            self._fit_what = what
+            self._split_dragged = False
+        return not getattr(self, "_split_dragged", False)
+
+    def _split_moved(self, *_a) -> None:
+        """The divider dragged by the USER (``setSizes`` emits nothing):
+        remembered, and no fit undoes it until another thing is shown."""
+        self._split_dragged = True
+        QSettings().setValue("archxq/dock_split", self._split.sizes())
 
     def _fit_library(self) -> None:
         """The library gets the height it needs (up to 82 % of the strip):
@@ -6836,7 +6886,7 @@ class ArchXQ:
                          # (a core called «Core»: not «Core · core»)
                          tr("Core") if la["role"] == "core" and (
                              la.get("name") or "Core") == "Core" else
-                         (la.get("name") or tr("Finish"))
+                         tr(la.get("name") or "Finish")
                          + (" · " + tr("core") if la["role"] == "core" else ""),
                          0.005 if la["role"] != "core" else 0.02,
                          0.60, 0.005, float(la["t"]),
@@ -7273,7 +7323,7 @@ class ArchXQ:
 
     #: the elements whose window shows them live (their Shape tab too —
     #: his test, 18/11/2026: a beam's section and curve waited for Apply)
-    LIVE_STRUCT = ("column", "beam", "footing", "drapery")
+    LIVE_STRUCT = ("column", "beam", "footing", "drapery", "fceiling")
 
     def _live_struct_rec(self, rec: dict, mat=None) -> None:
         """A column / beam / footing as its window says — built with its
@@ -7408,7 +7458,7 @@ class ArchXQ:
                 pv, lambda x, y: PLOT_Z + _T.ground_at(plot, (x, y)) + h)
         if k not in ("wall", "opening", "column", "beam", "slab", "stair",
                      "ramp", "roof", "guard", "glazing", "street",
-                     "footing", "drapery") \
+                     "footing", "drapery", "fceiling") \
                 or not rid \
                 or edition.lite() and is_pro(k):
             return None
@@ -7428,6 +7478,19 @@ class ArchXQ:
             e = next((x for x in doc["structure"] if x["id"] == rid), None)
             at = IN.place(e, doc, info) if e is not None else None
             return None if at is None else (k, rid, IU.grips(e, at))
+        if k == "fceiling":                    # a feature ceiling (F2)
+            from . import ceilings as CE
+            e = next((x for x in doc["structure"] if x["id"] == rid), None)
+            spec = CE.spec_at(e, doc, info) if e is not None else None
+            if spec is None:
+                return None
+            try:
+                got = CE.grip_list(spec)
+            except Exception:  # noqa: BLE001 — a shape refused: no grips
+                return None
+            return k, rid, [G.Grip(g["key"], g["p"], g["axis"], g["base"],
+                                   tip=g["tip"], extra=g["extra"])
+                            for g in got]
         if k == "glazing":                     # a glass grid (glazing.py)
             e = next((x for x in doc["structure"] if x["id"] == rid), None)
             if e is None or e["level"] not in info:
@@ -7585,7 +7648,8 @@ class ArchXQ:
                 return G.opening_changed(doc, o["id"], grip.key, v,
                                          self._wall_height(w))
         if kind in ("column", "beam", "slab", "stair", "ramp", "roof",
-                    "guard", "glazing", "street", "footing", "drapery"):
+                    "guard", "glazing", "street", "footing", "drapery",
+                    "fceiling"):
             return G.element_changed(doc, rid, grip.key, v, grip)
         if kind == "opening":
             o = next((x for x in doc["openings"] if x["id"] == rid), None)
@@ -8598,6 +8662,9 @@ class ArchXQ:
         if key == "interior":            # a tool's card: its models
             QTimer.singleShot(0, lambda t=changes.get("tool"):
                               self._interior_open(t))
+            return
+        if key == "fceiling":            # a ceiling's model (ceilings.py)
+            self._fceiling_pick(changes)
             return
         if key in ("street", "paving") and "_go" in changes:
             # «Surroundings»: Street ↔ Paving — that tool, at once
@@ -12493,6 +12560,8 @@ class ArchXQ:
                       "GuardTool": "guard", "GuardPickTool": "guard_pick",
                       "GlazingTool": "glazing", "VoidPickTool": "glazing",
                       "DrapeTool": "drapery",
+                      "CeilingPickTool": "fceiling",
+                      "CeilingShapeTool": "fceiling",
                       "StreetTool": "street", "PlotSideTool": "street",
                       "PavePathTool": "paving", "PaveAroundTool": "paving",
                       "PaveRectTool": "paving",
@@ -12741,7 +12810,7 @@ class ArchXQ:
 
     #: the elements nothing else is built from: changed alone, only their
     #: own groups are rebuilt (compat.commit_some)
-    LONE = ("guard", "glazing", "drapery")
+    LONE = ("guard", "glazing", "drapery", "fceiling")
 
     def _lone_changes(self, old: dict, new: dict):
         """The ids of the low walls / glass grids that differ between two
@@ -13366,7 +13435,7 @@ class ArchXQ:
                                          "footing", "roof", "ramp", "stair",
                                          "guard", "glazing", "street",
                                          "profile", "copy", "shaped",
-                                         "panel", "drapery"):
+                                         "panel", "drapery", "fceiling"):
             return None
         rec = (getattr(group, "ext", None) or {}).get(compat.EXT_KEY) or {}
         # a room's floor on a layered slab: its own window (its material)
@@ -13771,6 +13840,9 @@ class ArchXQ:
             return
         if el["type"] == "drapery":          # its own window (interiorui.py)
             self.edit_drapery(el)
+            return
+        if el["type"] == "fceiling":         # its models (ceilings.py)
+            self.edit_fceiling(el)
             return
         if el["type"] == "street":           # its own window (streets.py)
             self.edit_street(el)
@@ -15714,7 +15786,18 @@ class ArchXQ:
 
     def _interior_open(self, tool: str) -> None:
         """A tool's card: its library, every model in the window — one
-        picked, its tool is out; closed without: back to the cards."""
+        picked, its tool is out; closed without: back to the cards.
+
+        Curtains: straight to their strip — HIS favourites and «More», the
+        tool out with the model used last (his test, 19/12/2026: the stars
+        were shown only behind this window — the strip never had them
+        unless a model was picked in it first)."""
+        if tool == "drapery" and not edition.lite():
+            self.start_drapery()
+            return
+        if tool == "fceiling" and not edition.lite():
+            self.start_fceiling()            # (the same: its strip, out)
+            return
         self._interior = tool
         self._library_now()
         self.props.library.open_all()
@@ -15881,6 +15964,260 @@ class ArchXQ:
             return
         self.apply_element(new)
         self._again(dlg, lambda: self.edit_element(el["id"]))
+
+    # ---- INTERIOR ▸ CEILINGS (ceilings.py, ceilingui.py — Pro; F1 20/12/2026) ----------
+    @_project_first
+    def start_fceiling(self) -> None:
+        """Ceilings: a click inside a room hangs the model picked on the
+        right, wall to wall — its outline shown under the mouse first. The
+        tool stays out (Esc = done)."""
+        if self._pro_only("fceiling"):
+            return
+        from . import ceilingui as CU
+        self.hub.close_sub()
+        if self.plan_on:
+            # the plan hides the ceilings (above its cut): in 3D, what a
+            # click hangs is seen at once
+            self.leave_plan()
+        self._interior = "fceiling"
+        self._sel_at_phase = set(self._lib_picked()[1])   # the tool wins
+        _i, lv, z0 = self._work_level()
+        lid = lv["id"]
+        tool = CU.CeilingPickTool(lambda *_a: None, self._wall_cancelled, z0,
+                                  lambda: {"t": 0.05, "align": "centre"},
+                                  self._reader(lambda d: [
+                                      w for w in d["walls"]
+                                      if w["level"] == lid]))
+        tool.on_pick = self._fceiling_put
+        tool.level_id = lid
+        self._fceiling_targets(tool)
+        self._activate(tool)
+        self._library_now()
+        if not tool.targets:
+            compat.flash(self.viewport, tr(
+                "No rooms on «{level}» yet — walls round a room first",
+                level=lv["name"]), 6000)
+        else:
+            compat.flash(self.viewport, tr(
+                "Ceilings — pick a model on the right, then click inside a "
+                "room"), 6000)
+        QTimer.singleShot(0, lambda: compat.fresh_frame(self.viewport))
+
+    def _fceiling_targets(self, tool=None) -> None:
+        """What a click in each room makes now (the model on the right)."""
+        from . import ceilingui as CU
+        from . import structure as S
+        tool = tool or getattr(self.viewport, "active_tool", None)
+        if type(tool).__name__ != "CeilingPickTool":
+            return
+        doc = self._live(self.doc())
+        info = S.levels_info(doc, model.elevations)
+        tool.targets = CU.targets(doc, tool.level_id,
+                                  self.fceiling_opts["kind"], info)
+        self.viewport.update()
+
+    @staticmethod
+    def _fceiling_in(doc: dict, lid: str, room) -> dict | None:
+        """The feature ceiling already in that room (its own room found
+        again holds the room's label point), or None."""
+        from shapely.geometry import Point
+        from . import ceilings as CE
+        q = Point(room["at"][0], room["at"][1])
+        for e in doc["structure"]:
+            if e.get("type") == CE.TYPE and e["level"] == lid:
+                p = CE.room_poly(e, doc)
+                if p is not None and p.buffer(0.01).contains(q):
+                    return e
+        return None
+
+    def _fceiling_put(self, k: int) -> None:
+        """A room clicked: the model picked hangs there — a ceiling there
+        already takes it (never two in one room). One Ctrl+Z."""
+        from . import ceilingui as CU
+        from . import ceilings as CE
+        tool = getattr(self.viewport, "active_tool", None)
+        targets = getattr(tool, "targets", None) or []
+        if not 0 <= k < len(targets):
+            return
+        _shape, _lines, room = targets[k]
+        lid = tool.level_id
+        kind = self.fceiling_opts["kind"]
+        doc = self._live(self.doc())
+        there = self._fceiling_in(doc, lid, room)
+        label = CE.BY_KEY.get(kind, CE.BY_KEY[CE.DEFAULT_KIND])[1]
+        if there is not None:
+            doc["structure"] = [dict(e, kind=kind, spec=CE.preset(kind))
+                                if e["id"] == there["id"] else e
+                                for e in doc["structure"]]
+            ids = {there["id"]}
+            text = tr("«{room}»: its ceiling is now «{model}» — Ctrl+Z "
+                      "undoes it", room=room["name"], model=tr(label))
+        else:
+            made = model.new_elements(doc["structure"], [
+                dict(CU.record(kind, room), level=lid)])
+            doc["structure"] = doc["structure"] + made
+            ids = {m["id"] for m in made}
+            text = tr("«{room}»: «{model}» up, wall to wall — it follows the "
+                      "walls · Ctrl+Z undoes it", room=room["name"],
+                      model=tr(label))
+        self._commit_all(doc)
+        compat.select_ids(self.viewport, ids)
+        compat.flash(self.viewport, text, 5000)
+        QTimer.singleShot(0, self._library_show)
+
+    def _fceiling_pick(self, changes: dict) -> None:
+        """A model's card: the selected ceilings take it (one Ctrl+Z) —
+        none selected: the next click's, its tool out."""
+        from . import ceilings as CE
+        kind = changes.get("kind")
+        if kind not in CE.BY_KEY:
+            return
+        self.fceiling_opts["kind"] = kind
+        sel_key, ids = self._lib_picked()
+        if sel_key == CE.TYPE and ids and \
+                self.tool_element() != CE.TYPE:
+            doc = self._live(self.doc())
+            doc["structure"] = [dict(e, kind=kind, spec=CE.preset(kind))
+                                if e["id"] in ids else e
+                                for e in doc["structure"]]
+            self._commit_all(doc)
+            compat.select_ids(self.viewport, set(ids))
+            compat.flash(self.viewport, tr(
+                "Ceiling changed to «{model}» — Ctrl+Z undoes it",
+                model=tr(CE.BY_KEY[kind][1])), 4000)
+            QTimer.singleShot(0, self._library_show)
+            return
+        if self.tool_element() == CE.TYPE:
+            self._fceiling_targets()
+            QTimer.singleShot(0, self._library_show)
+        else:
+            QTimer.singleShot(0, self.start_fceiling)
+
+    def edit_fceiling(self, el: dict, lv: int = 0) -> None:
+        """A feature ceiling's own window (F2, 21/12/2026): its model, its
+        levels and their fields, its spots — live in the model as it
+        changes; OK / Apply store it (one Ctrl+Z)."""
+        from . import ceilings as CE
+        from . import ceilingui as CU
+        from . import structure as S
+        if self._pro_only("fceiling"):
+            return
+        doc = self.doc()
+        info = ""
+        poly = CE.room_poly(el, doc)
+        if poly is not None:
+            li = S.levels_info(doc, model.elevations).get(el["level"])
+            hang = ""
+            if li is not None:
+                hang = "  ·  " + tr("hung at {h}", h=compat.fmt_len(
+                    CE.top_of(el, doc, li, poly) - float(li["z0"])))
+            info = tr("Its room: {a} m²", a=f"{poly.area:.2f}") + hang
+        dlg = CU.make_dialog(el, info, self.window, cur=lv)
+        self._in_place(dlg, self.apply_element)
+        self._live_window(dlg, "struct")       # it, live (livewin.py)
+        if not dlg.exec():
+            return
+        action, new = dlg.result_data()
+        if action == "delete":
+            self.delete_element(el["id"])
+            return
+        if action in ("shape", "outline"):     # (F4: to the drawing)
+            i = new.pop("_lv", 0)
+            if new != el:
+                self.apply_element(new)
+            if action == "outline":
+                self._fceiling_outline(el["id"], i)
+            else:
+                self._fceiling_shape_tool(el["id"], i)
+            return
+        if action == "hide":
+            self.hide_element(el["id"], el["name"])
+            return
+        self.apply_element(new)
+        self._again(dlg, lambda: self.edit_element(el["id"]))
+
+    def _fceiling_outline(self, eid: str, i: int) -> None:
+        """«Edit outline» (F4, 21/12/2026): level ``i``'s outline put in the
+        drawing — on the room's floor, 5 cm up, selected — to push and pull
+        with IngeTrazo's tools; «A shape you drew…» takes it back."""
+        from . import ceilings as CE
+        from . import structure as S
+        doc = self.doc()
+        el = next((e for e in doc.get("structure") or ()
+                   if e.get("id") == eid), None)
+        info = S.levels_info(doc, model.elevations)
+        spec = CE.spec_at(el, doc, info) if el is not None else None
+        rings = CE.level_outline(spec, i) if spec is not None else []
+        if not rings:
+            compat.flash(self.viewport, tr("That level isn't seen — "
+                                           "nothing to draw"), 5000)
+            return
+        z = float(info[el["level"]]["z0"]) + CE.OUTLINE_UP
+        compat.back_to_select(self.viewport)
+        compat.add_loose_faces(self.viewport, [
+            [[(x, y, z) for x, y in r] for r in rs] for rs in rings],
+            color=(0.98, 0.62, 0.20, 1.0))
+        compat.flash(self.viewport, tr(
+            "Its outline is on the floor, selected — change it with "
+            "IngeTrazo's tools, then in the ceiling's window «A shape you "
+            "drew…» takes it back"), 9000)
+
+    def _fceiling_shape_tool(self, eid: str, i: int) -> None:
+        """«A shape you drew…» (F4): the next click on a face lying level
+        makes it ceiling level ``i`` — the face goes (one Ctrl+Z gives it
+        back with the level as it was); Esc: the window again."""
+        from . import ceilingui as CU
+
+        def back() -> None:
+            def go() -> None:
+                compat.back_to_select(self.viewport)
+                self.edit_element(eid)
+            QTimer.singleShot(0, go)
+
+        def picked(face, fg) -> None:
+            QTimer.singleShot(0, lambda: self._fceiling_shape(eid, i, face,
+                                                              fg))
+        self._activate(CU.CeilingShapeTool(picked, back))
+        compat.flash(self.viewport, tr(
+            "Click the face you drew for the ceiling's shape — lying level, "
+            "anywhere in the room  ·  Esc = back"), 7000)
+
+    def _fceiling_shape(self, eid: str, i: int, face, fg) -> None:
+        from . import ceilings as CE
+        from . import patternface as PF
+        from . import structure as S
+        own = compat.face_owner(self.viewport, face, fg)
+        rings = compat.face_rings(face, own[2] if own else None)
+        b = PF.basis(rings[0])
+        if b is None or abs(b[3][2]) < 0.999:
+            compat.flash(self.viewport, tr(CE.WHY_SHAPE_LEVEL), 6000)
+            return
+        doc = self._live(self.doc())
+        el = next((e for e in doc.get("structure") or ()
+                   if e.get("id") == eid), None)
+        if el is None:
+            compat.back_to_select(self.viewport)
+            return
+        info = S.levels_info(doc, model.elevations)
+        spec = CE.spec_at(el, doc, info)
+        got, why = CE.drawn_level(spec, i, rings) if spec is not None \
+            else (None, "Gone")
+        if why:
+            compat.flash(self.viewport, tr(why), 6000)
+            return
+        compat.back_to_select(self.viewport)
+        history = self.viewport.history
+        n0 = len(history.undo_stack)
+        self.apply_element(dict(el, spec=CE.clean_spec(got)))
+        if len(history.undo_stack) == n0:
+            return
+        if own is not None and not compat.shared_or_locked(own[0]):
+            first = history.undo_stack[-1]
+            compat.drop_faces(self.viewport, [(own[1], face, own[0])])
+            compat.join_last_steps(history, first)
+        QTimer.singleShot(0, lambda: self.edit_fceiling(
+            next((e for e in self.doc()["structure"]
+                  if e.get("id") == eid), el), i))
 
     # ---- Low walls & guards (guards.py — Pro) ------------------------------------------
     @_project_first
@@ -18273,6 +18610,8 @@ class ArchXQ:
             return "Grids", g.name or "Grid"
         if kind == "drapery":               # curtains, blinds (interior.py)
             return "Curtains & blinds", g.name or "Curtain"
+        if kind == "fceiling":              # feature ceilings (ceilings.py)
+            return "Feature ceilings", g.name or "Feature ceiling"
         if kind == "shaped":                # adopted as it is (shaped.py)
             return "Adopted pieces", g.name or "Piece"
         if kind == "panel":                 # a «Pattern panel» (P3 D6)
@@ -18771,7 +19110,9 @@ class ArchXQ:
                   # THIS chip decides them: «Structure» off with «Slabs» on
                   # showed none (his report, 2026-10-22: «at least the slab
                   # should be there»)
-                  "slabs": ("slab",),
+                  # (a feature ceiling with them: off, the room is seen
+                  # from above, as with the slab over it off)
+                  "slabs": ("slab", "fceiling"),
                   # the stairs and ramps on their own (his ask, 12/11:
                   # «Structure» off hid the stairs too) — THIS chip decides
                   "stairs": ("stair", "ramp")}
@@ -18854,7 +19195,7 @@ class ArchXQ:
         structure INSIDE the walls while the walls are shown (its lines
         showed through them; it shows when the walls are hidden)."""
         walls_on = "walls" not in self.hidden_parts
-        mine_off = self._hidden_ids()     # hidden one by one (by its id)
+        mine_off = self._hidden_by_host(self._hidden_ids())
         lv_off = self._hidden_level_kinds()   # a level's window «Show»
         here = self._plan_here()
         # an excavation shows in the plan of the levels it belongs to (the
@@ -18868,10 +19209,12 @@ class ArchXQ:
                                   for d in doc.get("digs") or []}
             except Exception:  # noqa: BLE001 — hidden, as before
                 self._dig_rows = {}
-        hide, show, cut = [], [], []
+        hide, show, cut, ours = [], [], [], []
         band = self._level_band(here)        # (z from, z to) of a level
         for g in self.viewport.scene.groups:
             k = compat.kind_of(g)
+            if k and compat._rec(g).get("id"):
+                ours.append(g)
             parts = [p for p, kinds in self.SHOW_KINDS.items() if k in kinds]
             if k == "shaped":
                 # a piece adopted as it is: the chip of what it is (a wall
@@ -18924,10 +19267,21 @@ class ArchXQ:
                     hide.append(g)
                 elif act == "show":
                     show.append(g)
-        if hide:
-            compat.set_hidden(self.viewport, hide, True)
-        if show:
-            compat.set_hidden(self.viewport, show, False)
+        # (ours: a «document changed» said in between is not his doing)
+        self._hiding = True
+        try:
+            if hide:
+                compat.set_hidden(self.viewport, hide, True)
+            if show:
+                compat.set_hidden(self.viewport, show, False)
+        finally:
+            self._hiding = False
+        # what each of ours is left as — the next pass tells a change made
+        # outside ArchXQ from its own (``_hidden_by_host``)
+        # (a sheet's view being drawn hides / shows groups for that call
+        # only: nothing kept from it, nothing read against it)
+        self._hid_seen = ({} if self._sheet_framing()
+                          else {id(g): (g, bool(g.hidden)) for g in ours})
         # (hidden only by the plan's cut: the sheets still draw them — a
         # section remade in the plan came out with Levels 2–5 missing, his
         # screen 24/10)
@@ -18989,6 +19343,44 @@ class ArchXQ:
             return set(self.doc().get("hidden_ids") or [])
         except Exception:  # noqa: BLE001 — nothing hidden
             return set()
+
+    def _hidden_by_host(self, mine_off: set) -> set:
+        """The ids hidden one by one, with what was hidden / shown OUTSIDE
+        ArchXQ since its last pass — the host's Browser eye, its «Hide» /
+        «Unhide» — kept as his, like our own eye (Julio #137, 20/12/2026: a
+        roof hidden in IngeTrazo's Browser came back at the next refresh,
+        the pass below showed it again). Told by the group itself: the SAME
+        group object whose state is no longer what the last pass left (a
+        rebuilt group is a new one — nothing read from it)."""
+        seen = getattr(self, "_hid_seen", None) or {}
+        if not seen or getattr(self, "_hiding", False) \
+                or self._sheet_framing():
+            return mine_off
+        off, on = set(), set()
+        for g in self.viewport.scene.groups:
+            was = seen.get(id(g))
+            if was is None or was[0] is not g or bool(g.hidden) == was[1]:
+                continue
+            rid = compat._rec(g).get("id")
+            if rid:
+                (off if g.hidden else on).add(str(rid))
+        now = (mine_off | off) - on
+        if now != mine_off:
+            try:
+                compat.set_hidden_ids(self.viewport, self.app.key, now)
+            except Exception:  # noqa: BLE001 — the view as before
+                compat.log_error("hidden by the host")
+                return mine_off
+        return now
+
+    def _sheet_framing(self) -> bool:
+        """A sheet's view is being drawn (``docs.layer_filter``): groups are
+        hidden / shown for that call only."""
+        try:
+            cw = getattr(self.viewport.window(), "_composer", None)
+            return getattr(cw, "_axq_framing", None) is not None
+        except Exception:  # noqa: BLE001 — not drawing
+            return False
 
     def _hidden_parts(self) -> dict:
         """{level id: {part keys}} switched off in the levels' windows."""
@@ -19235,6 +19627,10 @@ class ArchXQ:
             except Exception:  # noqa: BLE001
                 return True
         if kind in self.TERRAIN_KINDS:
+            return True
+        if kind == "fceiling":
+            # above the plan's cut, as the slab over the level: room-wide,
+            # it covered the whole plan of the room (20/12/2026)
             return True
         lid = compat._rec(g).get("level")
         return lid is not None and lid != here
@@ -20471,7 +20867,7 @@ class ArchXQ:
         from . import prefs
         if getattr(self, "radial", None) is not None:
             self.radial.dismiss()            # a tool out: the ring goes
-        if getattr(tool, "axq_element", None) != "drapery":
+        if getattr(tool, "axq_element", None) not in ("drapery", "fceiling"):
             self._interior = None            # (another tool: out of it)
         compat.activate_tool(self.viewport, tool)
         # (a finishing tool — a profile round a room — stays in the view it
@@ -20550,15 +20946,68 @@ class ArchXQ:
             except Exception:  # noqa: BLE001
                 self._sig_seen = None
 
+    def _nested_ours(self) -> list:
+        """ArchXQ's groups standing inside a group of his own (Make Group
+        over a selection of our walls…): any depth."""
+        out = []
+        for g in self.viewport.scene.groups:
+            if compat.kind_of(g) is not None:
+                continue
+            stack = list(getattr(g, "children", None) or ())
+            while stack:
+                c = stack.pop()
+                if compat.kind_of(c) is not None:
+                    out.append(c)
+                stack.extend(getattr(c, "children", None) or ())
+        return out
+
+    def _free_nested(self, history, cmd) -> bool:
+        """ArchXQ's elements put in a group of his own become PLAIN groups
+        (Peter's #140, 21/12/2026: they were taken as deleted — their
+        doors, windows, curtains gone — yet kept ArchXQ's tag inside his
+        group, and came back out of it as tagged groups nobody followed).
+        Their tag dropped, ONE Ctrl+Z with his grouping; their records go
+        at the next change, as an exploded one's (explode.freed keeps the
+        doors / windows of their walls, plain). True: some were."""
+        from core.history import Command
+        gs = self._nested_ours()
+        if not gs:
+            return False
+        saved = [(g, dict(getattr(g, "ext", None) or {})) for g in gs]
+        key = compat.EXT_KEY
+
+        class _Freed(Command):
+            def do(self, scene) -> None:
+                for g, ext in saved:
+                    g.ext = {k: v for k, v in ext.items() if k != key}
+
+            def undo(self, scene) -> None:
+                for g, ext in saved:
+                    g.ext = dict(ext)
+        c = _Freed()
+        self._adopting = True
+        try:
+            history.execute(c)
+        finally:
+            self._adopting = False
+        compat.join_last_steps(history, cmd)
+        return True
+
     def _after_command_all(self, history, cmd) -> None:
         """The whole look after a host's command (``_after_command``)."""
         from . import edits
+        try:                       # ours put in a group of his: plain
+            if self._free_nested(history, cmd):
+                return
+        except Exception:  # noqa: BLE001 — never block the host's command
+            compat.log_error("free_nested")
         try:                                   # (F3b: the wall it was)
             self._stamp_solid_op(cmd, self.doc())
         except Exception:  # noqa: BLE001 — never block the host's command
             compat.log_error("stamp_solid_op")
         groups = [g for g in self.viewport.scene.groups
-                  if compat.kind_of(g) in edits.ADOPT]
+                  if compat.kind_of(g) in edits.ADOPT
+                  or compat.kind_of(g) in edits.FOLLOW]
         was = self.doc()
         live = self._live(was)
         doc, notes = edits.adopt(live, groups)
@@ -20613,6 +21062,9 @@ class ArchXQ:
             if isinstance(c, ExplodeGroupCommand):
                 g = getattr(c, "group", None)
                 return [g] if g is not None else []
+            if _explodes_many(c):           # (several at once — #140)
+                return [g for g in getattr(c, "groups", None) or ()
+                        if g is not None]
             return [g for k in getattr(c, "commands", None) or ()
                     for g in groups(k)]
         gs = groups(cmd)
@@ -20633,8 +21085,11 @@ class ArchXQ:
         from core.history import ExplodeGroupCommand
 
         def explodes(c) -> bool:
-            return isinstance(c, ExplodeGroupCommand) or any(
-                explodes(k) for k in getattr(c, "commands", None) or ())
+            # (several selected, one Explode: IngeTrazo's own command —
+            # taken for a delete until 21/12/2026: Peter's #140)
+            return isinstance(c, ExplodeGroupCommand) or _explodes_many(c) \
+                or any(explodes(k) for k in getattr(c, "commands", None)
+                       or ())
         if not explodes(cmd):
             self._pavings_gone(history, cmd)    # (walls too: below)
         if explodes(cmd):
@@ -20730,7 +21185,8 @@ class ArchXQ:
         from . import edits
         nth: dict = {}
         for g in self.viewport.scene.groups:
-            if compat.kind_of(g) not in edits.ADOPT:
+            if compat.kind_of(g) not in edits.ADOPT \
+                    and compat.kind_of(g) not in edits.FOLLOW:
                 continue
             r = compat._rec(g)
             k = nth[r.get("id")] = nth.get(r.get("id"), -1) + 1
@@ -20962,6 +21418,12 @@ class ArchXQ:
                     compat.log_error("drop stale planes")
         if not self.active:
             return
+        # hidden / shown in the host's Browser (its eye, «Hide»): kept as
+        # his NOW, before a rebuild makes the group anew (Julio #137)
+        try:
+            self._hidden_by_host(self._hidden_ids())
+        except Exception:  # noqa: BLE001 — the view as before
+            compat.log_error("hidden by the host")
         # a file opened (or ArchXQ turned on for it): an old excavation on
         # the boundary healed once, out of the host's notice (#93, 23/11)
         if path != getattr(self, "_healed_for", 0):

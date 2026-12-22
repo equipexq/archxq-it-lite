@@ -31,6 +31,13 @@ from . import model
 #: moved stretches the walls joined to it (wallmove.py, 2026-10-10)
 ADOPT = ("column", "beam", "footing", "slab", "roof", "ramp", "stair",
          "wall", "guard", "glazing", "shaped", "panel")
+#: what hangs on walls / openings (a baseboard on a wall's face, a curtain
+#: on a window): never moved by itself — it follows them at the rebuild —
+#: but COPIED with them: a copy of a room keeps its baseboards and curtains,
+#: on the copied walls (his cabin, 19/12/2026)
+#: (a feature ceiling: in its room, found again by its seed — copied, it
+#: goes with the copy, into the room there; moved alone it stays; 20/12)
+FOLLOW = ("profile", "drapery", "fceiling")
 TOL = 0.002                     # m — a vertex «still there»
 
 
@@ -80,7 +87,18 @@ def motion(group):
         vs = group.mesh.vertices
         if any(r[0] >= len(vs) for r in ref):
             return None
-        now = [_p(vs[r[0]]) for r in ref]
+        xf = getattr(group, "xform", None)
+        if xf is None:
+            now = [_p(vs[r[0]]) for r in ref]
+        else:
+            # a copy PASTED (Ctrl+C, Ctrl+V): the host stamps it as its
+            # mesh — where it was copied from — plus a matrix. Read by the
+            # mesh alone it was «still there»: never made ArchXQ's, and the
+            # next change of the original swept it away (his cabin, 19/12)
+            now = []
+            for r in ref:
+                q = xf.map(vs[r[0]].position)
+                now.append((q.x(), q.y(), q.z()))
     was = [tuple(r[1:]) for r in ref]
     if all(math.dist(a, b) < TOL for a, b in zip(was, now)):
         return None
@@ -144,6 +162,13 @@ def moved(rec: dict, m) -> dict:
             r[key] = pt(r[key])
     if "corners" in r:
         r["corners"] = [pt(p) for p in r["corners"]]
+    if "seed" in r:                      # a feature ceiling's room…
+        r["seed"] = pt(r["seed"])
+    if r.get("rings"):                   # …and its outline last found
+        r["rings"] = [[pt(p) for p in ring] for ring in r["rings"]]
+    if r.get("last"):                    # a face profile's path last found
+        r["last"] = [[[pt(p) for p in pts], c, s]
+                     for pts, c, s in r["last"]]
     if "holes" in r:
         r["holes"] = [[pt(p) for p in h] for h in r["holes"]]
     if "pts" in r and r.get("shape") != "poly":   # a low wall's line (a
@@ -406,13 +431,22 @@ def adopt(doc: dict, groups) -> tuple[dict | None, list[str]]:
     stays, the rebuild puts it back (noted)."""
     from .compat import _rec, kind_of
     seen: dict = {}
+    fseen: dict = {}                    # FOLLOW's: only its copies count
     for g in groups:
-        if kind_of(g) not in ADOPT:
+        k = kind_of(g)
+        if k not in ADOPT and k not in FOLLOW:
             continue
         r = _rec(g)
         if not r.get("id") or not r.get("ref"):
             continue
-        seen.setdefault((r["id"], r.get("k", 0)), []).append(g)
+        (seen if k in ADOPT else fseen).setdefault(
+            (r["id"], r.get("k", 0)), []).append(g)
+    fcopies: list = []                  # (id, motion) of FOLLOW's
+    for (eid, _k), gs in fseen.items():
+        ms = [motion(g) for g in gs]
+        if None not in ms:              # moved, not copied: it follows
+            continue
+        fcopies += [(eid, m) for m in ms if m not in (None, "bad")]
     moves: dict = {}            # id → motion of the element itself
     copies: list = []           # (id, motion) — a new element each
     scaled: list = []           # (id, group) — not a rigid motion: Scale?
@@ -439,7 +473,10 @@ def adopt(doc: dict, groups) -> tuple[dict | None, list[str]]:
     copies = list(dict.fromkeys(
         (i, (round(m[1][0], 3), round(m[1][1], 3), round(m[0], 2)))
         for i, m in copies))
-    if not (moves or copies or scaled):
+    fcopies = list(dict.fromkeys(
+        (i, (round(m[1][0], 3), round(m[1][1], 3), round(m[0], 2)))
+        for i, m in fcopies))
+    if not (moves or copies or scaled or fcopies):
         return None, []
     # walls apart: a wall moved stretches the ones joined to it
     wall_ids = {w["id"] for w in doc.get("walls") or []}
@@ -449,7 +486,7 @@ def adopt(doc: dict, groups) -> tuple[dict | None, list[str]]:
     moves = {i: m for i, m in moves.items() if i not in wall_ids}
     copies = [(i, k) for i, k in copies if i not in wall_ids]
     scaled = [(i, g) for i, g in scaled if i not in wall_ids]
-    doc, wnotes = _adopt_walls(doc, wmoves, wcopies)
+    doc, wnotes, wmap, omap = _adopt_walls(doc, wmoves, wcopies)
     notes = list(wnotes)
     st = doc.get("structure") or []
     by_id = {e["id"]: e for e in st}
@@ -508,6 +545,11 @@ def adopt(doc: dict, groups) -> tuple[dict | None, list[str]]:
         r = {k: v for k, v in moved(e, m).items()
              if k not in ("id", "name", "row", "st", "part", "seg")}
         fresh.append((eid, r))
+    for eid, key in fcopies:            # baseboards, curtains: with them
+        e = by_id.get(eid)
+        r = followed(e, key, wmap, omap) if e is not None else None
+        if r is not None:
+            fresh.append((eid, r))
     made = model.new_elements(new_st, [r for _i, r in fresh])
     doc = dict(doc, structure=new_st + made)
     if made and mats:
@@ -568,8 +610,10 @@ def _adopt_walls(doc: dict, moves: dict, copies: list) -> tuple[dict, list]:
     wall alone; a copy → a new wall with copies of its openings."""
     from . import wallmove
     notes = []
+    wmap: dict = {}           # (wall id, copy's key) → the copy's wall id
+    omap: dict = {}           # (opening id, copy's key) → the copy's
     if not (moves or copies):
-        return doc, notes
+        return doc, notes, wmap, omap
 
     def moved(w, m):                    # a round wall's centre too
         r = globals()["moved"](w, m)
@@ -613,14 +657,68 @@ def _adopt_walls(doc: dict, moves: dict, copies: list) -> tuple[dict, list]:
             nw = model.new_walls(walls, [r])[0]
             walls.append(nw)
             pairs.append((eid, nw["id"]))
-            ops += model.new_openings(ops, [
+            wmap[(eid, key)] = nw["id"]
+            src = [o for o in doc.get("openings") or [] if o["wall"] == eid]
+            made = model.new_openings(ops, [
                 {k: v for k, v in dict(o, wall=nw["id"]).items()
-                 if k not in ("id", "name")}
-                for o in doc.get("openings") or [] if o["wall"] == eid])
+                 if k not in ("id", "name")} for o in src])
+            ops += made
+            for o, no in zip(src, made):       # (its curtain's window)
+                omap[(o["id"], key)] = no["id"]
+                pairs.append((o["id"], no["id"]))
             n += 1
         doc = dict(doc, walls=walls, openings=ops)
         from . import materials
         doc = materials.carry(doc, pairs)
         if n:
             notes.append(f"{n} wall cop{'ies' if n > 1 else 'y'} made")
-    return doc, notes
+    return doc, notes, wmap, omap
+
+
+def _key_near(table: dict, eid: str, key) -> str | None:
+    """``table[(eid, k)]`` for the copy's key ``k`` nearest ``key`` — the
+    same copy (its groups' motions read apart: a rounding's last digit)."""
+    for (i, k), v in table.items():
+        if i == eid and abs(k[0] - key[0]) < TOL and abs(k[1] - key[1]) \
+                < TOL and abs(_angle(k[2] - key[2])) < 0.02:
+            return v
+    return None
+
+
+def followed(e: dict, key, wmap: dict, omap: dict) -> dict | None:
+    """The new record of a copy of ``e`` — a baseboard / crown on walls' faces,
+    a curtain on a window — made by the copy ``key`` (tx, ty, turn): on the
+    walls / openings that copy made. None: what it hangs on was not copied
+    with it (a baseboard copied alone: it stays on its walls, as before)."""
+    m = (key[2], (key[0], key[1]), 0.0)
+    drop = ("id", "name", "row", "st", "part", "seg")
+    if e.get("type") == "profile":
+        how = e.get("how")
+        if how == "face":
+            faces = [[_key_near(wmap, f[0], key), *f[1:]]
+                     for f in e.get("faces") or []]
+            faces = [f for f in faces if f[0] is not None]
+            if not faces:
+                return None
+            r = {k: v for k, v in moved(e, m).items() if k not in drop}
+            r["faces"] = faces
+            return r
+        if how in ("points", "line"):           # its own path: moved
+            return {k: v for k, v in moved(e, m).items() if k not in drop}
+        return None                 # on an element, a room: they say where
+    if e.get("type") == "fceiling":     # into the room the copy is in
+        return {k: v for k, v in moved(e, m).items() if k not in drop}
+    if e.get("type") == "drapery":
+        r = {k: v for k, v in e.items() if k not in drop}
+        if e.get("op"):
+            op = _key_near(omap, e["op"], key)
+            if op is None:
+                return None
+            r["op"] = op
+        if e.get("wall"):
+            w = _key_near(wmap, e["wall"], key)
+            if w is None:
+                return None
+            r["wall"] = w
+        return r if (r.get("op") or r.get("wall")) else None
+    return None

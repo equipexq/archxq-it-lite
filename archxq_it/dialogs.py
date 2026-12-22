@@ -2534,6 +2534,24 @@ class WallDialog(QDialog):
             fb = getattr(self, "frame_box", None)
             self.cut.set(layers=[dict(la) for la in self.layers],
                          frame=fb.value() if fb is not None else None)
+        self._mat_follow()
+
+    def _mat_follow(self) -> None:
+        """The Material tab's parts follow the layers (and the frame) being
+        edited, before any Apply (his test, 20/12/2026: two finishes added,
+        Material still showed «Wall» alone)."""
+        tab = getattr(self, "_mat_tab", None)
+        if tab is None or self.layers is None \
+                or not hasattr(tab, "follow"):
+            return
+        fb = getattr(self, "frame_box", None)
+        try:
+            if fb is not None:
+                tab.follow(self.layers, fb.value())
+            else:
+                tab.follow(self.layers)
+        except Exception:  # noqa: BLE001 — the tab as it was
+            compat.log_error("material tab follows the layers")
 
     def _build_rows(self) -> None:
         from PySide6.QtWidgets import QLineEdit, QToolButton
@@ -2564,7 +2582,10 @@ class WallDialog(QDialog):
                                + ("background:#2f4b63;color:#cfe8ff;"
                                   if core else "background:#34373c;"))
             rl.addWidget(role)
-            name = QLineEdit(la.get("name", ""))
+            # (its words shown in the window's language — «Plaster» is
+            # «Reboco»; the record keeps them until the user types)
+            name = QLineEdit(tr(la.get("name") or "") if la.get("name")
+                             else "")
             name.setPlaceholderText("Core" if core else "Finish")
             name.textEdited.connect(
                 lambda s, la=la: self._layer_name(la, s))
@@ -2768,6 +2789,7 @@ class WallDialog(QDialog):
     def _layer_name(self, la: dict, s: str) -> None:
         self._type_gate()
         la["name"] = s.strip()
+        self._mat_follow()                 # (its name on the Material tab)
 
     def _layer_t(self, la: dict, v: float) -> None:
         self._type_gate()
@@ -5958,7 +5980,8 @@ class ElementDialog(QDialog):
 for _name in ("_layers_tab", "_build_rows", "_type_picked", "_save_type",
               "_show_type", "_type_gate", "_add_layer", "_move", "_remove",
               "_layer_name", "_layer_t", "_layers_changed", "_t_to_core",
-              "_cut_side", "_cut_refresh", "_eye_owner", "_eye_keys",
+              "_cut_side", "_cut_refresh", "_mat_follow", "_eye_owner",
+              "_eye_keys",
               "_eye_buttons", "_eye_click", "_eye_show_all"):
     setattr(ElementDialog, _name, getattr(WallDialog, _name))
 del _name
@@ -6012,8 +6035,16 @@ class RoomsDialog(QDialog):
         lay.addWidget(bb)
 
     def result_data(self):
-        names = [(r, (self.table.item(i, 0).text() or "").strip())
-                 for i, r in enumerate(self.rooms)]
+        """[(room, name)…]: a room with no name given whose row was left
+        as it came («Room 2») stays unnamed — the automatic name is not
+        his (Sept's #141, 21/12/2026: one renamed, the rest were saved as
+        named and the studio's «Name the rooms…» went away)."""
+        names = []
+        for i, r in enumerate(self.rooms):
+            t = (self.table.item(i, 0).text() or "").strip()
+            if r.get("rec") is None and t == r["name"]:
+                t = ""
+            names.append((r, t))
         return names, self.f_same.isChecked()
 
 

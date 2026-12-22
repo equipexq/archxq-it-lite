@@ -146,6 +146,35 @@ HELP: dict[str, tuple[str, str]] = {
         "On a plan sheet it is drawn as its symbol; the quantities count it "
         "(<b>Curtains</b>, <b>Blinds</b> — the fabric apart), and it goes to "
         "IFC as a shading device (Pro)."),
+    # Interior ▸ ceilings: its window's «?» (F2, 21/12/2026)
+    "fceiling": (
+        "Ceilings",
+        "A designed ceiling fills its <b>room</b>, wall to wall, hung 1 mm "
+        "under the slab (or a plain ceiling) over it — the walls moved, it "
+        "follows.<br><br>"
+        "It is a stack of <b>levels</b>, each painted over the ones above "
+        "it in the list: <b>From the walls</b> (a border, or all the way to "
+        "the middle) or <b>A figure</b> (rectangle, diamond, circle, oval, "
+        "coffers — one turned over it, a row of them), each at its own "
+        "height — <b>Down from the ceiling</b>; its corners round, cut or "
+        "<b>in steps</b>. Or <b>A shape you drew…</b>: a face drawn flat in "
+        "IngeTrazo — a curve, a wave — becomes the level; <b>Edit "
+        "outline</b> puts a level back in the drawing to change. "
+        "<b>+ Add a level</b>, <b>Duplicate</b>, ▲ ▼ and <b>Remove</b> "
+        "change the stack.<br><br>"
+        "<b>Edge</b>: a lit cove (its LED for Blender or Twinmotion), a band "
+        "round it, an inlaid strip, a <b>crown moulding</b> in its corners. "
+        "<b>Finish</b>: its face and its sides, boards or slats, the ceiling "
+        "above. <b>Pieces</b>: spots in rows or along a border, a rosette or "
+        "a recess in the middle, a <b>curtain pocket</b> by the windows — "
+        "the curtains under it go up into it.<br><br>"
+        "Another <b>model</b> keeps the sizes and finishes you changed. "
+        "Selected, its <b>arrows</b> change it live: how far in each level "
+        "starts, how wide, how far down, a figure's size. In the sheets, "
+        "each floor with one gets its <b>ceiling plan</b>, after the floor "
+        "plans: each level's outline and its height, the spots. The "
+        "quantities count its m², the steps, crowns, strips, LED and "
+        "spots."),
     "glazing": (
         "Grids",
         "Squared glass: a frame round it, a grid of muntins, a pane in "

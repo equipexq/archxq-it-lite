@@ -1521,6 +1521,11 @@ def element_changed(doc: dict, eid: str, key: str, v, grip=None):
     if t == "drapery":                   # interiorui.py (Pro)
         from .interiorui import grip_changed as dg
         return dg(doc, e, key, v, grip)
+    if t == "fceiling":                  # a feature ceiling (ceilings.py, F2)
+        from .ceilings import grip_set
+        spec, why = grip_set(e.get("spec"), key, v)
+        return (doc, why) if why else (_struct_set(doc, dict(e, spec=spec)),
+                                       None)
     if t == "roof" and e.get("kind") == "canopy":
         # a CANOPY's grips (R4 — canopy.grip_points)
         from . import canopy as CN

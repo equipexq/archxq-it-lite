@@ -1212,7 +1212,7 @@ def draw_layers_cut(p, r: QRectF, _hot, data: dict) -> None:
         p.setPen(pen("#1d1f22", 1.0))
         p.drawRect(band)
         if h >= 11:
-            name = la.get("name") or tr("Core" if core else "Finish")
+            name = tr(la.get("name") or ("Core" if core else "Finish"))
             p.setPen(QColor("#1d1f22"))
             p.drawText(band.adjusted(4, 0, -4, 0),
                        Qt.AlignVCenter | Qt.AlignLeft,

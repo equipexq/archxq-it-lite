@@ -259,6 +259,8 @@ PRO_ELEMENTS = frozenset({
     "patterns", "pattern",
     # Interior ▸ Curtains & blinds (16/12/2026: Pro)
     "interior", "drapery",
+    # Interior ▸ Ceilings (PLANO_FORROS.md, 20/12/2026: Pro)
+    "fceiling",
     # (Tools ▸ Objects — the ABO furniture — is FREE in the Lite too, whole:
     # his call, 02/12/2026, released with its video)
 })

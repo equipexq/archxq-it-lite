@@ -86,7 +86,12 @@ CATEGORIES = (N_("Walls"), N_("Wall layers"), N_("Wall framing"),
               N_("Pattern panels"),
               # Interior ▸ curtains and blinds (interior.py — C5, 18/12/2026)
               N_("Curtains"), N_("Blinds"),
+              # Interior ▸ designed ceilings (ceilings.py — F5, 21/12/2026)
+              N_("Ceilings"),
               N_("Rooms"), N_("Excavations"))
+#: a designed ceiling's rows (ceilings.quantities)
+_CEIL_WORDS = (N_("Ceiling steps"), N_("Inlaid strips"), N_("LED strip"),
+               N_("Spots"), N_("Rosettes"), N_("Curtain pocket"))
 _WORDS = (N_("Curtain wall"), N_("Wall"), N_("Slab"), N_("Ceiling"),
           N_("Block"), N_("Column"), N_("Round column"), N_("Beam"),
           N_("Pad footing"), N_("Strip footing"), N_("Fill"),
@@ -156,6 +161,46 @@ def type_label(element: str, rec: dict) -> str:
     except Exception:  # noqa: BLE001
         pass
     return tr(str(rec.get("kind") or rec.get("op") or "").capitalize())
+
+
+def _crown_name(key: str) -> str:
+    """A crown moulding's name, from the mouldings' library (the Lite has
+    none: its key)."""
+    try:
+        from . import mouldings as MO
+        for k, _fam, label, *_r in MO.TABLE:
+            if k == key:
+                return tr(label)
+    except ImportError:
+        pass
+    return key
+
+
+def _ceiling_rows(s, e: dict, doc: dict, info: dict, lid: str) -> None:
+    """A designed ceiling (PLANO_FORROS §7): its area by model, its steps'
+    faces, crowns by profile, strips, LED, spots, rosettes, pocket."""
+    from . import ceilings as CE
+    try:
+        spec = CE.spec_at(e, doc, info)
+        q = CE.quantities(spec) if spec is not None else None
+    except Exception:  # noqa: BLE001 — that one left out, not the list
+        q = None
+    if q is None:
+        return
+    item = type_label("fceiling", e)
+    s.add("Ceilings", item, lid, 1, 0.0, q["area"], 0.0)
+    for key, name in (("risers", "Ceiling steps"),
+                      ("inlays", "Inlaid strips"), ("led", "LED strip"),
+                      ("pocket", "Curtain pocket")):
+        if q[key] > 0:
+            s.add("Ceilings", tr(name), lid, 0, q[key], 0.0, 0.0)
+    for key, m in sorted(q["crowns"].items()):
+        if m > 0:
+            s.add("Ceilings", _crown_name(key), lid, 0, m, 0.0, 0.0)
+    if q["spots"]:
+        s.add("Ceilings", tr("Spots"), lid, q["spots"], 0.0, 0.0, 0.0)
+    if q["roses"]:
+        s.add("Ceilings", tr("Rosettes"), lid, q["roses"], 0.0, 0.0, 0.0)
 
 
 class _Sum:
@@ -299,7 +344,7 @@ def take_off(doc: dict, elevations=model.elevations, volumes=None) -> list:
             if len(layers) > 1 and not w.get("cw"):
                 for la in layers:
                     k = float(la["t"]) / t if t > 0 else 0.0
-                    name = la.get("name") or tr(la.get("role", ""))
+                    name = tr(la.get("name") or la.get("role", ""))
                     s.add("Wall layers", f"{item} · {name} {_cm(la['t'])}",
                           lid, 0, 0.0, area, vol * k)
             fr = FR.count(w, pcs, holes, li["z0"], b, top)
@@ -598,7 +643,7 @@ def take_off(doc: dict, elevations=model.elevations, volumes=None) -> list:
             for la, la_a in rc.get("layers") or ():
                 if len(rc["layers"]) < 2 or (fr and la["role"] == "core"):
                     continue
-                name = la.get("name") or tr(la.get("role", ""))
+                name = tr(la.get("name") or la.get("role", ""))
                 s.add("Roof layers", f"{item} · {name} {_cm(la['t'])}",
                       lid, 0, 0.0, la_a, la_a * float(la["t"]))
             # its eaves' boards (fascia, soffit — 2026-11-02)
@@ -695,6 +740,8 @@ def take_off(doc: dict, elevations=model.elevations, volumes=None) -> list:
                 if q["cloth"] > 0:
                     s.add(cat, f"{label} · {tr('Fabric')}", lid, 0, 0.0,
                           q["cloth"], 0.0)
+        elif typ == "fceiling":
+            _ceiling_rows(s, e, doc, info, lid)
         elif typ in ("stair", "ramp"):
             cat = "Stairs" if typ == "stair" else "Ramps"
             s.add(cat, f"{type_label(typ, e)} {_m(e['w'])}", lid, 1)

@@ -173,6 +173,29 @@ def roofs(doc: dict, style: dict) -> list[dict]:
              "title": W["roof_plan"], "group": "plans"}]
 
 
+def ceilings(doc: dict, style: dict) -> list[dict]:
+    """The CEILING PLANS (ceilsheet.py, Pro — PLANO_FORROS F5): one sheet
+    per floor with a designed ceiling, after the roof plan (the next
+    A-1xx)."""
+    try:
+        from . import ceilsheet as CS
+    except ImportError:                       # (the Lite: no ceiling plan)
+        return []
+    lids = CS.levels_with(doc)
+    if not lids:
+        return []
+    W = DS.words(style)
+    names = style["names"]
+    g = int(names.get("plan_group", 1))
+    n = len(plans(doc, style)) + len(roofs(doc, style))
+    byid = {lv["id"]: lv for lv in doc.get("levels") or []}
+    return [{"id": "ceiling:" + lid, "kind": "ceiling", "levels": [lid],
+             "number": f"{names['prefix']}{g}{n + i + 1:02d}",
+             "title": names["plan_title"].format(
+                 plan=W["ceiling_plan"], level=level_name(byid[lid])),
+             "group": "plans"} for i, lid in enumerate(lids)]
+
+
 def section_lines(doc: dict, style: dict) -> list[dict]:
     """The section lines of the set: A-A and B-B through the building's
     middle (clear of the walls — ``docs.clear_line``; style:
@@ -311,7 +334,7 @@ def sheet_signature(doc: dict, sheet: dict) -> str:
         raw = json.dumps([[i, sheet_signature(doc, known[i])]
                           for i in sheet.get("members") or [] if i in known])
         return hashlib.blake2b(raw.encode(), digest_size=10).hexdigest()
-    if sheet.get("kind", "plan") == "plan":
+    if sheet.get("kind", "plan") in ("plan", "ceiling"):
         return state_signature(doc, sheet["levels"])
     roofs = sorted(json.dumps(_shape(s), sort_keys=True)
                    for s in doc.get("structure") or []
@@ -329,7 +352,7 @@ def dig_signature(doc: dict, sheet: dict) -> str:
         known = {v["id"]: v for v in views_of(doc, DS.resolve())}
         parts = [dig_signature(doc, known[i])
                  for i in sheet.get("members") or [] if i in known]
-    elif sheet.get("kind", "plan") == "plan":
+    elif sheet.get("kind", "plan") in ("plan", "ceiling"):
         from . import plansheet as PS
         digs = {d["id"]: d for lid in sheet["levels"]
                 for d in PS.digs_here(doc, lid)}
@@ -399,7 +422,8 @@ def the_set(doc: dict, style: dict) -> list[dict]:
     recs = records(doc)
     out = []
     for s in schedules(doc, style) + plans(doc, style) \
-            + roofs(doc, style) + sections(doc, style) \
+            + roofs(doc, style) + ceilings(doc, style) \
+            + sections(doc, style) \
             + elevations(doc, style) + boards(doc, style):
         rec = recs.get(s["id"]) or {}
         s = _laid(s, rec)

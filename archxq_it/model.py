@@ -47,6 +47,7 @@ LEVEL_PARTS = (("slabs", "Slabs", ("slab",)),
                ("guards", "Low walls & guards", ("guard",)),
                ("glazing", "Grids", ("glazing",)),
                ("drapery", "Curtains & blinds", ("drapery",)),
+               ("fceiling", "Feature ceilings", ("fceiling",)),
                # the host's guide lines drawn on that level (at its height)
                # — set aside in «guides_off» while off (his ask, 2026-10-12:
                # one floor's guides cluttered the next)
@@ -767,7 +768,7 @@ _ST_LABEL = {"column": "Column", "beam": "Beam", "slab": "Slab",
              "stair": "Stair", "guard": "Low wall", "glazing": "Grid",
              "street": "Street", "profile": "Profile", "copy": "Copies",
              "shaped": "Adopted", "panel": "Pattern panel",
-             "drapery": "Curtain"}
+             "drapery": "Curtain", "fceiling": "Feature ceiling"}
 #: INTERIOR ▸ a curtain's / a blind's choices and sizes kept (interior.py,
 #: C1 16/12/2026 — here, without Qt; the first choice = the usual one)
 #: the headings (a card each), the sets made of them, the blinds
@@ -1935,6 +1936,22 @@ def _structure(raw, level_ids: set,
                         and all(isinstance(x, (int, float)) for x in got):
                     rec["opens"] = [min(max(float(x), 0.0), 1.0)
                                     for x in got]
+            elif t == "fceiling":           # Interior ▸ Ceilings (ceilings.py)
+                from . import ceilings as CE
+                spec = CE.clean_spec(e.get("spec"))
+                if spec is None:
+                    raise ValueError("a ceiling with no levels")  # (aside)
+                seed = e.get("seed") or []
+                rings = [[_pt(p) for p in r] for r in e.get("rings") or []
+                         if isinstance(r, (list, tuple)) and len(r) >= 3]
+                if len(seed) < 2 and not rings:
+                    continue
+                if len(seed) >= 2:
+                    rec["seed"] = _pt(seed)
+                if rings:
+                    rec["rings"] = rings
+                rec["kind"] = str(e.get("kind") or "")
+                rec["spec"] = spec
             else:                                   # footing
                 kind = "strip" if e.get("kind") == "strip" else "pad"
                 rec.update(kind=kind, w=min(max(float(e["w"]), 0.1), 10.0),

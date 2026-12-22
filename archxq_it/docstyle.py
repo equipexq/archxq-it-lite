@@ -357,6 +357,24 @@ _ROOF_WORDS = {
 for _lang, _w in _ROOF_WORDS.items():
     WORDS[_lang].update(_w)
 
+#: the ceiling plan sheet (ceilsheet.py — PLANO_FORROS F5, 21/12/2026)
+_CEILING_WORDS = {
+    "pt": {"ceiling_plan": "PLANTA DE FORRO",
+           "leg_ceil": "Forro: contorno de cada nível",
+           "leg_height": "Altura do forro acima do piso",
+           "leg_spot": "Spot embutido"},
+    "en": {"ceiling_plan": "REFLECTED CEILING PLAN",
+           "leg_ceil": "Ceiling: each level's outline",
+           "leg_height": "Ceiling height above the floor",
+           "leg_spot": "Recessed spot"},
+    "de": {"ceiling_plan": "DECKENSPIEGEL",
+           "leg_ceil": "Decke: Umriss jeder Ebene",
+           "leg_height": "Deckenhöhe über dem Fußboden",
+           "leg_spot": "Einbaustrahler"},
+}
+for _lang, _w in _CEILING_WORDS.items():
+    WORDS[_lang].update(_w)
+
 #: the title block's other fields (PLANO_CARIMBO.md)
 _TITLE_BLOCK_WORDS = {
     "pt": {"PROJECT_DATE": "DATA DO PROJETO", "DRAWN": "DESENHO",

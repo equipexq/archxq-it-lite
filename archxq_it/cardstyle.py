@@ -43,7 +43,23 @@ FAMILIES = {
     "win_shapes": ("#8c2a5c", "#d86aa0"),   # rose
     "fabric": ("#8a2f86", "#d683cf"),       # orchid: curtains (16/12)
     "blind": ("#0f6f7c", "#48c0c8"),        # turquoise: blinds
+    # Interior ▸ Ceilings (20/12/2026): a colour per group
+    "ceil_classic": ("#8a5a14", "#e2b04a"),   # gold
+    "ceil_modern": ("#1d5fa8", "#62a2ec"),    # sky blue
+    "ceil_wood": ("#7a3f18", "#c47a3e"),      # wood
+    "ceil_geo": ("#6b2f9a", "#b27ae6"),       # violet
 }
+
+_CEIL_GROUPS = {"Classic": "ceil_classic", "Modern": "ceil_modern",
+                "Wood & panel": "ceil_wood", "Geometric": "ceil_geo"}
+
+
+def _ceil_family(key: str) -> str:
+    try:
+        from .ceilings import BY_KEY
+        return _CEIL_GROUPS.get(BY_KEY[key[5:]][0], "ceil_classic")
+    except Exception:  # noqa: BLE001 — the tool's card, or unknown
+        return "ceil_wood"
 
 #: a window's group (favourites.CATS «window») → its colour; «Sliding»
 #: keeps the glass blue
@@ -75,6 +91,8 @@ def family(key: str, tab: str | None = None) -> str:
     k = key or ""
     if k.startswith("win_"):
         return _win_family(k)
+    if k.startswith("ceil_"):
+        return _ceil_family(k)
     if k.startswith("drape_"):
         return "blind" if k[6:] in (
             "roller", "dual", "roman", "venetian", "alu", "honeycomb",

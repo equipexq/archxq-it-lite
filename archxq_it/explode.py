@@ -36,12 +36,33 @@ def inside(box, p) -> bool:
     return all(box[0][k] <= p[k] <= box[1][k] for k in range(3))
 
 
-def freed(frames: dict, walls: list, loose) -> set:
+#: m — how far round a frame the faces of its hole reach across (a thick
+#: wall's reveals: its depth, its plaster; a floor or a wall's long face
+#: reaches farther and says nothing)
+HOLE_REACH = 0.6
+
+
+def overlaps(a, b) -> bool:
+    return all(a[0][k] <= b[1][k] and b[0][k] <= a[1][k] for k in range(3))
+
+
+def _reveal(face, near, around) -> bool:
+    """A face of a hole's sides at a frame: it touches the frame's box and
+    lies within its plan, a wall's depth round it."""
+    return overlaps(face, near) and all(
+        around[0][k] <= face[0][k] and face[1][k] <= around[1][k]
+        for k in (0, 1))
+
+
+def freed(frames: dict, walls: list, loose, faces=None) -> set:
     """The frames left free: ``frames`` {key: box} — the doors / windows
     whose record is gone; ``walls``: the boxes of ArchXQ's walls still
-    standing; ``loose``: the loose mesh's points. A frame is free when no
-    ArchXQ wall stands at it (its own was taken away) AND loose geometry
-    reaches it (that wall was exploded, not deleted)."""
+    standing; ``loose``: the loose mesh's points; ``faces``: the boxes of
+    the plain faces (loose, or in a group of his own). A frame is free when
+    no ArchXQ wall stands at it (its own was taken away) AND plain geometry
+    reaches it — a point within ``REACH``, or the sides of its hole (a frame
+    in the middle of a thick wall: its faces' corners are farther — 21/12/
+    2026, Peter's #140) — that wall was exploded, not deleted."""
     out = set()
     if not frames:
         return out
@@ -58,5 +79,10 @@ def freed(frames: dict, walls: list, loose) -> set:
         if pts is None:
             pts = [tuple(p) for p in loose]
         if any(inside(near, p) for p in pts):
+            out.add(key)
+            continue
+        around = _grown(box, HOLE_REACH)
+        if faces and any(f is not None and _reveal(f, near, around)
+                         for f in faces):
             out.add(key)
     return out

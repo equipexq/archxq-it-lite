@@ -580,6 +580,7 @@ def place(r: dict, doc: dict, info: dict) -> dict | None:
                 p = Polygon([c[:2] for c in e["corners"]]).buffer(0.02)
                 if any(p.contains(Point(m)) for m in mids):
                     top = z
+    fceil = _fceilings(doc, w["level"], info, mids)
     if ops:
         sill = floor + min(float(q.get("sill", 0.0)) for q in ops)
         head = floor + max(float(q.get("sill", 0.0)) + float(q["h"])
@@ -616,7 +617,60 @@ def place(r: dict, doc: dict, info: dict) -> dict | None:
             "lo": lo, "hi": hi, "floor": floor, "ceil": ceil, "sill": sill,
             "head": head, "half": float(w["t"]) / 2, "proud": proud,
             "wall": w, "opening": o, "along": along, "ops": ops,
-            "legs": legs, "corner": corner}
+            "legs": legs, "corner": corner, "fceil": fceil}
+
+
+_FIELDS: dict = {}          # a feature ceiling's field, by its spec
+
+
+def _fceilings(doc: dict, lid: str, info: dict, mids: list) -> list:
+    """[(plan polygon, z)…]: how a FEATURE CEILING over the curtain is seen
+    from below (``ceilings.field``) — it stops under it, or goes up into
+    its curtain pocket (forros F3, 21/12/2026: it ran through a dropped
+    border)."""
+    import json
+
+    from shapely.geometry import Point, Polygon
+
+    from . import ceilings as CE
+    out = []
+    for e in doc.get("structure") or []:
+        if e.get("type") != CE.TYPE or e.get("level") != lid:
+            continue
+        try:
+            spec = CE.spec_at(e, doc, info)
+            if spec is None or not any(
+                    Polygon(spec["outline"]).buffer(0.05).contains(Point(m))
+                    for m in mids):
+                continue
+            key = json.dumps(spec, sort_keys=True, default=str)
+            got = _FIELDS.get(key)
+            if got is None:
+                if len(_FIELDS) > 24:
+                    _FIELDS.clear()
+                got = _FIELDS[key] = [(p, z) for p, z, _m, _s, who
+                                      in CE.field(spec)[0] if who != -2]
+            out += got
+        except Exception:  # noqa: BLE001 — a shape refused: not over it
+            continue
+    return out
+
+
+def _under_fceiling(at: dict, path, s0: float, s1: float, t0: float,
+                    t1: float):
+    """The lowest a feature ceiling is over the band ``t0``…``t1`` off the
+    wall, ``s0``…``s1`` along it — None: none over it."""
+    fc = at.get("fceil")
+    if not fc or path is None or s1 - s0 < 1e-3:
+        return None
+    from shapely.geometry import Polygon
+    n = 2 if path.straight else 16
+    ss = [s0 + (s1 - s0) * i / n for i in range(n + 1)]
+    band = Polygon([path.at(s, t0) for s in ss]
+                   + [path.at(s, t1) for s in reversed(ss)]).buffer(0)
+    zs = [z for p, z in fc if p.intersects(band)
+          and p.intersection(band).area > 1e-6]
+    return min(zs) if zs else None
 
 
 def in_reveal(r: dict, at: dict) -> bool:
@@ -714,6 +768,12 @@ def hung(r: dict, at: dict) -> dict:
                        min(corner[0] - s0, s1 - corner[0]) * 0.95
                        if corner else 0.0)
         s0, s1, lo, hi = (path.s_of(v) for v in (s0, s1, lo, hi))
+    # a feature ceiling over it: under it — up into its pocket
+    # (its folds' reach, exact: a cloth that fits the pocket goes in)
+    cz = _under_fceiling(at, path, s0, s1, max(t - deep, 0.002), t + deep)
+    if cz is not None:
+        z1 = min(z1, cz - (0.05 if not blind and rail_of(r) == "rod"
+                           and pelmet_of(r) == "none" else TOP_GAP))
     return {"s0": s0, "s1": s1, "z0": z0, "z1": max(z1, z0 + 0.30), "t": t,
             "under": under, "lo": lo, "hi": hi, "path": path}
 

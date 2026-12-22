@@ -13,7 +13,8 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QPolygonF
+from PySide6.QtGui import (QBrush, QColor, QPainter, QPainterPath, QPen,
+                           QPolygonF)
 
 C30, S30 = math.cos(math.radians(30)), math.sin(math.radians(30))
 #: a face's whiteness by where it looks: up, to the right (+x), to the
@@ -70,6 +71,12 @@ class Scene:
     def face(self, pts, alpha=TOP, edge=EDGE, width=1.3):
         self.items.append(("face", [tuple(q) for q in pts], alpha, edge,
                            width))
+
+    def holed(self, pts, holes, alpha=TOP):
+        """A face with holes, no edge (a feature ceiling's — its holes cut
+        out, never strips side by side: their seams showed)."""
+        self.items.append(("face", [tuple(q) for q in pts], alpha, 0, 0.0,
+                           [[tuple(q) for q in h] for h in holes]))
 
     def line(self, a, b, alpha=DETAIL, width=0.8):
         self.items.append(("line", [tuple(a), tuple(b)], alpha, 0, width))
@@ -174,9 +181,12 @@ class Scene:
         a face looking +x or +y stays seen up to 45°, and comes more in
         front of the viewer — a wall's elevation, a beam's end."""
         c, sn = math.cos(math.radians(deg)), math.sin(math.radians(deg))
-        self.items = [(k, [(x * c - y * sn, x * sn + y * c, z)
-                           for x, y, z in qs], a, e, w)
-                      for k, qs, a, e, w in self.items]
+        def tq(qs):
+            return [(x * c - y * sn, x * sn + y * c, z) for x, y, z in qs]
+        # (a holed face carries its holes after: turned too)
+        self.items = [(k, tq(qs), a, e, w, *[[tq(h) for h in m]
+                                             for m in more])
+                      for k, qs, a, e, w, *more in self.items]
         return self
 
     # -- drawing -------------------------------------------------------------
@@ -198,10 +208,19 @@ class Scene:
             return QPointF(ox + a * k, oy + b * k)
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
-        for kind, qs, alpha, edge, width in self.items:
+        for kind, qs, alpha, edge, width, *more in self.items:
             # (straight to QPainter: cardstyle's white painter would make
             # these whites again)
-            if kind == "face":
+            if kind == "face" and more and more[0]:      # with holes
+                path = QPainterPath()
+                path.setFillRule(Qt.OddEvenFill)
+                for ring in [qs, *more[0]]:
+                    path.addPolygon(QPolygonF([at(q) for q in ring]))
+                    path.closeSubpath()
+                QPainter.setPen(p, Qt.NoPen)
+                QPainter.setBrush(p, QBrush(QColor(255, 255, 255, alpha)))
+                p.drawPath(path)
+            elif kind == "face":
                 poly = QPolygonF([at(q) for q in qs])
                 QPainter.setBrush(p, QBrush(QColor(255, 255, 255, alpha)))
                 if edge:
@@ -1414,6 +1433,46 @@ ISO.update({"drape_" + k: _draw(lambda k=k: _drape_iso(k))
 ISO.update({"drape_" + k: _draw(lambda k=k: _heading_iso(k))
             for k in ("pinch", "box", "inverted", "pencil", "eyelet",
                       "pocket", "tab")})
+
+#: a feature ceiling's materials against plaster: wood and gold brighter,
+#: walnut and black darker — the inlays read as lines of light
+_CEIL_GAIN = {"oak": 1.7, "walnut": 0.55, "gold": 2.6, "silver": 2.4,
+              "spot": 2.8, "trim": 2.0, "black": 0.3}
+
+
+def _fceiling_iso(kind: str) -> Scene:
+    """A feature ceiling's preset — the very faces of ceilings.py, upside
+    down (seen from below: what hangs lowest stands highest)."""
+    from . import ceilings as CE
+    s = Scene()
+    faces, lines = CE.card(kind)
+    got = []
+    for pts, holes, mat in faces:
+        n = _normal(pts)
+        if _front(n) <= 1e-9:
+            continue
+        depth = sum(q[0] + q[1] + q[2] for q in pts) / len(pts)
+        got.append((depth, pts, holes,
+                    min(int(_tone(n) * _CEIL_GAIN.get(mat, 1.0)), 250)))
+    got.sort(key=lambda t: t[0])
+    for _d, pts, holes, a in got:
+        if holes:
+            s.holed(pts, holes, a)
+        else:
+            s.face(pts, a, 0, 0.0)
+    for a, b in lines:
+        s.line(a, b, EDGE, 1.0)
+    return s
+
+
+def _ceiling_cards() -> None:
+    from . import ceilings as CE
+    ISO.update({"ceil_" + k: _draw(lambda k=k: _fceiling_iso(k))
+                for k in CE.BY_KEY})
+    ISO["ceil_tool"] = _draw(lambda: _fceiling_iso("wood_frame"))
+
+
+_ceiling_cards()
 
 
 def _pro_cards() -> None:

@@ -22,7 +22,8 @@ from . import model
 
 #: the structure copied with its level
 COPIED = ("column", "beam", "slab", "guard",   # (a balcony's low wall too)
-          "glazing", "drapery")                # (16/12/2026: left behind)
+          "glazing", "drapery",                # (16/12/2026: left behind)
+          "fceiling")                          # (in the copied room there)
 
 
 def repeat(doc: dict, level_id: str, n: int) -> tuple[dict, list[str], list]:
@@ -113,6 +114,10 @@ def _same_element(a: dict, b: dict) -> bool:
             return _near((a["x"], a["y"]), (b["x"], b["y"])) \
                 and abs(float(a.get("angle", 0)) - float(b.get("angle", 0))) \
                 < 1.0
+        if t == "fceiling":                 # one already in that room
+            if a.get("seed") and b.get("seed"):
+                return _near(a["seed"], b["seed"])
+            return a.get("rings") == b.get("rings")
         if t in ("glazing", "drapery") and (a.get("op") or b.get("op")):
             if t == "drapery":
                 from .interior import same_place

@@ -36,7 +36,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import edition
 from . import matfav as MF
 from . import webtex as WT
-from .i18n import tr
+from .i18n import core_label, tr, tr_name
 
 #: an element kind's PARTS: (key, label). One part = the whole element.
 SLOTS = {
@@ -107,6 +107,21 @@ PLURAL = {"plot": "plots", "dig": "excavations", "fill": "fills",
           "profile": "profiles", "copy": "copies",
           "shaped": "adopted pieces", "opening": "doors and windows",
           "panel": "pattern panels"}
+#: the «Use for all ‹kind›» box, word for word: built from PLURAL by an
+#: f-string, the translators' list never saw it and its words were left
+#: out — the box in English in a Portuguese window (Julio #139, 21/12/2026)
+USE_FOR_ALL = {
+    "plot": "Use for all plots", "dig": "Use for all excavations",
+    "fill": "Use for all fills", "column": "Use for all columns",
+    "beam": "Use for all beams", "slab": "Use for all slabs",
+    "floor": "Use for all floors", "footing": "Use for all footings",
+    "wall": "Use for all walls", "ramp": "Use for all ramps",
+    "stair": "Use for all stairs", "roof": "Use for all roofs",
+    "guard": "Use for all low walls", "street": "Use for all streets",
+    "paving": "Use for all pavings", "profile": "Use for all profiles",
+    "copy": "Use for all copies", "shaped": "Use for all adopted pieces",
+    "opening": "Use for all doors and windows",
+    "panel": "Use for all pattern panels"}
 MAT_PREFIX = "ArchXQ · "
 #: kinds whose faces carry colours of their own on purpose (a door's glass
 #: and frame) — kept under a material. Ramps and stairs carry their plain
@@ -417,11 +432,10 @@ def _slots(kind: str, el_id: str | None, doc: dict) -> list:
         from .framing import frame_of
         fr = frame_of(w) if w else None
         if len(ls) > 1 or fr is not None:
-            out = [("all", tr("{name} (core)",
-                              name=la.get("name") or tr("Core")))
+            out = [("all", core_label(la.get("name")))
                    if la.get("role") == "core"
-                   else ("L:" + str(la.get("id")), la.get("name")
-                         or "Finish")
+                   else ("L:" + str(la.get("id")), tr_name(la.get("name"))
+                         or tr("Finish"))
                    for la in ls] if len(ls) > 1 else [("all", tr("Studs"))]
             if fr is not None and fr["fill"] == "insulation":
                 out.append(("fill", tr("Insulation")))
@@ -452,14 +466,14 @@ def _slots(kind: str, el_id: str | None, doc: dict) -> list:
         if len(ls) > 1 and not s.get("ceiling") and not s.get("block"):
             out = []
             for i, la in enumerate(ls):
-                name = la.get("name") or ""
+                name = tr_name(la.get("name"))
                 if i == 0 and la.get("role") != "core":
                     out.append(("top", name or tr("Top")))
                 elif la.get("role") == "core":
-                    out.append(("under", tr("{name} (core)",
-                                            name=name or tr("Core"))))
+                    out.append(("under", core_label(la.get("name"))))
                 else:
-                    out.append(("L:" + str(la.get("id")), name or "Finish"))
+                    out.append(("L:" + str(la.get("id")),
+                                name or tr("Finish")))
             return out + fill
     if kind == "roof" and el_id:
         # a roof with LAYERS (top → bottom — PLANO_TELHADO_CAMADAS): the
@@ -474,12 +488,12 @@ def _slots(kind: str, el_id: str | None, doc: dict) -> list:
         from .framing import clean_frame
         fr = clean_frame((r or {}).get("frame"))
         if len(ls) > 1 or fr is not None:
-            out = [("cover", (ls[0].get("name") if len(ls) > 1 else "")
-                    or tr("Covering"))]
+            out = [("cover", (tr_name(ls[0].get("name")) if len(ls) > 1
+                              else "") or tr("Covering"))]
             for la in ls[1:]:
-                name = la.get("name") or tr("Layer")
+                name = tr_name(la.get("name")) or tr("Layer")
                 out.append(("L:" + str(la.get("id")),
-                            tr("{name} (core)", name=name)
+                            core_label(la.get("name") or tr("Layer"))
                             if la.get("role") == "core" else name))
             if fr is not None:
                 if len(ls) < 2:
@@ -498,7 +512,7 @@ def _slots(kind: str, el_id: str | None, doc: dict) -> list:
         core = next((i for i, la in enumerate(ls)
                      if la.get("role") == "core"), 0)
         out = [("top" if i == 0 else "L:" + str(la.get("id")),
-                la.get("name") or tr("Floor finish"))
+                tr_name(la.get("name")) or tr("Floor finish"))
                for i, la in enumerate(ls[:core])]
         if out:
             return out
@@ -1169,6 +1183,30 @@ def tidy_registry(scene) -> int:
     return gone
 
 
+def register_ceiling_looks(scene, group) -> None:
+    """A feature ceiling's named materials in the document's registry, with
+    their finish (gold and trims metal, wood satin) — once: a name already
+    there is kept as it is (what the user chose for it stays his)."""
+    reg = getattr(scene, "materials", None)
+    if not isinstance(reg, dict):
+        return
+    from core.materials import Material, register
+    from . import ceilings as CE
+    seen: dict = {}
+    for f in group.mesh.faces:
+        name = f.attrs.get("mat")
+        c = f.attrs.get("color")
+        if name and name not in reg and c is not None:
+            seen.setdefault(name, tuple(c)[:3])
+    for name, c in seen.items():
+        fin = CE.finish(name)
+        try:
+            register(reg, Material(name, color=c, finish=fin) if fin
+                     else Material(name, color=c))
+        except Exception:  # noqa: BLE001 — the paint matters, not the name
+            pass
+
+
 def paint(scene, group, kind: str, el_id: str | None, doc: dict) -> None:
     """Paint one rebuilt group with its element's materials (nothing
     chosen: its kind's ``DEFAULTS``, or as ArchXQ always drew it — and a
@@ -1180,6 +1218,11 @@ def paint(scene, group, kind: str, el_id: str | None, doc: dict) -> None:
         # in the registry with their finish — cloth renders as cloth (C6)
         from . import interior as IN
         IN.register_looks(scene, group)
+        return
+    if kind == "fceiling":
+        # a feature ceiling's parts: the same, each NAMED (… · LED, Spot,
+        # Inlay) — one click outside makes them glow / shine (ceilings.py)
+        register_ceiling_looks(scene, group)
         return
     if kind not in SLOTS:
         return
@@ -1725,6 +1768,11 @@ class MaterialTab:
     gallery (IngeTrazo's textures by category, the RAL colours, a solid
     colour of one's own); under it: «Use for all ‹kind›» and «Default»."""
 
+    #: kinds that get LAYERS: their list shown even with one part — a
+    #: layer added shows up where one already looks (Julio #139, his
+    #: mock-up, 21/12/2026)
+    LIST_ALWAYS = ("wall", "slab", "roof")
+
     COLS = 6
 
     def __init__(self, kind: str, el_id: str | None, doc: dict,
@@ -1735,6 +1783,10 @@ class MaterialTab:
         QtCore, QtGui, W = _qt()
         self.kind, self.el_id = kind, el_id
         self.for_type = for_type
+        #: the document as the window opened (``follow`` lays the window's
+        #: layers over it); ``pending``: its parts are layers not applied
+        self._doc = doc
+        self.pending = False
         self.parts = slots(kind, el_id, doc)
         self.start = {p: resolve(doc, kind, el_id, p) for p, _l in self.parts}
         self.now = dict(self.start)
@@ -1781,9 +1833,11 @@ class MaterialTab:
             self.list.addItem(W.QListWidgetItem(tr(label)))
         self.list.setCurrentRow(0)
         self.list.currentRowChanged.connect(self._pick_part)
-        if len(self.parts) == 1:
+        self._left, self._stretch = left, None
+        if len(self.parts) == 1 and self.kind not in self.LIST_ALWAYS:
             self.list.hide()
             left.addStretch(1)             # (the size stays under the name)
+            self._stretch = left.itemAt(left.count() - 1)
         left.addWidget(self.list, 1)
         root.addLayout(left)
 
@@ -1848,7 +1902,8 @@ class MaterialTab:
         dflt.clicked.connect(lambda: self._choose(None))
         row.addWidget(dflt)
         row.addStretch()
-        self.all = W.QCheckBox(tr(f"Use for all {PLURAL.get(kind, kind)}"))
+        self.all = W.QCheckBox(tr(USE_FOR_ALL.get(
+            kind, f"Use for all {PLURAL.get(kind, kind)}")))
         self.all.setToolTip(f"Every {kind} in the project takes it (one "
                             "that had its own for this part, too)")
         row.addWidget(self.all)
@@ -2323,6 +2378,73 @@ class MaterialTab:
             self.part = self.parts[row][0]
             self._show()
 
+    #: ``follow``'s «the element's frame as it is»
+    KEEP = object()
+
+    def follow(self, layers, frame=KEEP) -> None:
+        """The window's Layers tab changed, not applied yet: the parts are
+        its layers AS THEY ARE NOW — a finish added shows here at once, what
+        was picked stays on the parts still there (his test, 20/12/2026: two
+        finishes added, this tab showed «Wall» alone until Apply)."""
+        doc = self._doc
+        if doc is None or self.for_type or not self.el_id \
+                or self.kind not in ("wall", "slab", "roof"):
+            return
+        key = "walls" if self.kind == "wall" else "structure"
+        rows = list(doc.get(key) or [])
+        i = next((k for k, e in enumerate(rows)
+                  if e.get("id") == self.el_id), None)
+        if i is None:
+            return
+        rec = dict(rows[i])
+        if layers and len(layers) > 1:
+            rec["layers"] = [dict(la) for la in layers]
+        else:
+            rec.pop("layers", None)
+        if frame is not self.KEEP:
+            if frame is None:
+                rec.pop("frame", None)
+            else:
+                rec["frame"] = frame
+        rows[i] = rec
+        d2 = dict(doc)
+        d2[key] = rows
+        parts = slots(self.kind, self.el_id, d2)
+        if not parts:
+            return
+        self.pending = [p for p, _l in parts] != [
+            p for p, _l in slots(self.kind, self.el_id, doc)]
+        if parts == self.parts:
+            return
+        for p, _l in parts:
+            if p not in self.start:
+                self.start[p] = resolve(d2, self.kind, self.el_id, p)
+                self.now.setdefault(p, self.start[p])
+        keys = [p for p, _l in parts]
+        self.part = self.part if self.part in keys else keys[0]
+        self.parts = parts
+        QtCore, QtGui, W = _qt()
+        self.list.blockSignals(True)
+        try:
+            self.list.clear()
+            for _p, label in parts:
+                self.list.addItem(W.QListWidgetItem(tr(label)))
+            self.list.setCurrentRow(keys.index(self.part))
+        finally:
+            self.list.blockSignals(False)
+        many = len(parts) > 1 or self.kind in self.LIST_ALWAYS
+        self.list.setVisible(many)
+        # the list right under the name, as in a window opened with layers
+        # (the stretch that kept the size there while it was hidden: out)
+        if many and self._stretch is not None:
+            self._left.removeItem(self._stretch)
+            self._stretch = None
+        elif not many and self._stretch is None:
+            at = self._left.indexOf(self.list)
+            self._left.insertStretch(at, 1)
+            self._stretch = self._left.itemAt(at)
+        self._show()
+
     def _choose(self, ref) -> None:
         self.now[self.part] = ref
         self._show()
@@ -2354,9 +2476,11 @@ class MaterialTab:
 
     def change(self) -> dict | None:
         """What to store (``merge``), None: nothing changed."""
-        parts = {p: r for p, r in self.now.items() if r != self.start.get(p)}
+        shown = dict(self.parts)           # (a layer taken off: not its part)
+        parts = {p: r for p, r in self.now.items()
+                 if r != self.start.get(p) and p in shown}
         if self.all.isChecked():           # «for all»: every part shown now
-            parts = dict(self.now)
+            parts = {p: r for p, r in self.now.items() if p in shown}
         if not parts:
             return None
         of_type = getattr(self, "of_type", None)
@@ -2435,7 +2559,10 @@ def _hook(dlg, tabs, tab: MaterialTab) -> None:
     b = getattr(dlg, "_apply_btn", None)
     if b is not None and hasattr(b, "_axq_go"):
         b.clicked.disconnect()
+        # (its parts are layers not applied yet: the whole window applies —
+        # alone, the material of a finish the model has not got was lost)
         b.clicked.connect(lambda: tab.apply_now()
                           if tabs.currentWidget() is tab.widget
-                          and tab.on_apply is not None else b._axq_go())
+                          and tab.on_apply is not None and not tab.pending
+                          else b._axq_go())
     dlg._mat_tab = tab

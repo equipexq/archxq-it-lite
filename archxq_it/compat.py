@@ -1318,7 +1318,8 @@ WALL_COLOR = (0.88, 0.86, 0.82)     # a plain wall: warm light grey
 #: what the building is made of — every one rebuilt together
 BUILT_KINDS = ("wall", "column", "beam", "slab", "footing", "opening",
                "roof", "ramp", "stair", "guard", "glazing", "street",
-               "profile", "copy", "shaped", "pattern", "panel", "drapery")
+               "profile", "copy", "shaped", "pattern", "panel", "drapery",
+               "fceiling")
 #: a wall's PATTERN (patternwall.py — a group of its own, the WALL's id,
 #: 28/11/2026): painted as its wall, never counted as its wall standing
 #: (``built_ids``)
@@ -1348,6 +1349,8 @@ KIND_COLOR = {
     #                                    (shaped.py: each face its own look)
     "drapery": (0.80, 0.74, 0.65),     # a curtain (interior.py: each
     #                                    cloth has its own colour)
+    "fceiling": (0.93, 0.93, 0.91),    # a feature ceiling (ceilings.py:
+    #                                    each part has its own colour)
     "panel": (0.74, 0.72, 0.68),       # a «Pattern panel» (patternface.py:
     #                                    its border; its pattern's own)
 }
@@ -1613,6 +1616,41 @@ def drop_faces(viewport, picks) -> None:
     viewport.update()
 
 
+def add_loose_faces(viewport, rings_list, color=None) -> list:
+    """Faces put in the model, loose — ``rings_list`` [[outline, holes…]
+    of (x, y, z)…] — ONE undo step (its undo: the mesh as it was), the new
+    ones selected. → the faces (F4 of the ceilings: a level's outline put
+    back in the drawing to change)."""
+    from core.history import Command
+    made: list = []
+
+    class _AddFaces(Command):
+        def do(self, scene) -> None:
+            m = scene.mesh
+            self._snap = m.capture_state()
+            made.clear()
+            for rings in rings_list:
+                f = m.add_face([vec(*p) for p in rings[0]],
+                               [[vec(*p) for p in h] for h in rings[1:]]
+                               or None)
+                if color is not None:
+                    f.attrs["color"] = tuple(color)
+                made.append(f)
+
+        def undo(self, scene) -> None:
+            scene.mesh.restore_state(self._snap)
+
+    viewport.history.execute(_AddFaces())
+    sel = viewport.scene.selection
+    try:
+        sel.clear()
+        sel.update(made)
+    except Exception:  # noqa: BLE001 — a selection kept as it was
+        pass
+    viewport.update()
+    return list(made)
+
+
 def join_last_steps(history, first) -> None:
     """The last two undo steps (``first`` and what ArchXQ ran right after
     it) become ONE: Ctrl+Z takes back the host's Move and the rebuild
@@ -1766,6 +1804,10 @@ def commit_some(viewport, key: str, doc: dict, elevations, level_layer_of,
         new.append(g)
     old = [g for g in viewport.scene.groups
            if kind_of(g) in BUILT_KINDS and _rec(g).get("id") in ids]
+    # (a copy the host made — a low wall pasted —: as in ``building_swap``)
+    old += stray_copies([g for g in viewport.scene.groups
+                         if kind_of(g) in BUILT_KINDS
+                         and _rec(g).get("id") not in ids])
     keep_locks(old, new)
 
     from . import livecut
@@ -2017,26 +2059,77 @@ def _mesh_points(mesh) -> list:
             for v in f.vertices]
 
 
+def _plain_face_boxes(viewport) -> list:
+    """The boxes of the plain faces of the model — loose, or in groups of
+    his own (an ArchXQ wall put in one of his groups, Peter's #140): the
+    sides of an exploded wall's holes (explode.freed)."""
+    from . import explode as X
+    out = []
+
+    def add(mesh, xf):
+        for f in getattr(mesh, "faces", ()):
+            pts = [xf.map(v) if xf is not None else v for v in f.vertices]
+            out.append(X.box_of((p.x(), p.y(), p.z()) for p in pts))
+    add(viewport.scene.mesh, None)
+    for g in viewport.scene.groups:
+        if kind_of(g) is not None:
+            continue
+        for mesh, xf, sub in group_meshes(g):
+            if sub is g or kind_of(sub) is None:
+                add(mesh, xf)
+    return out
+
+
 def _freed_frames(viewport, doc: dict, old: list, new: list,
                   kept: set) -> list:
     """The door / window groups of ``old`` whose wall was EXPLODED in the
-    host (explode.py): their record gone, no wall of ours at them, the
-    loose mesh at them. Left as plain groups, never taken away."""
+    host (explode.py) — and their curtains: their record gone, no wall of
+    ours at them, the loose mesh at them. Left as plain groups, never
+    taken away."""
     from . import explode as X
     ops = {o.get("id") for o in doc.get("openings") or []}
+    # (a window's curtain too — it hangs on it: plain with it, 21/12/2026)
+    els = {e.get("id") for e in doc.get("structure") or []}
     frames = {id(g): X.box_of(_mesh_points(g.mesh)) for g in old
-              if kind_of(g) == "opening" and _rec(g).get("id") not in ops
-              and getattr(g, "xform", None) is None}
+              if getattr(g, "xform", None) is None and (
+                  (kind_of(g) == "opening" and _rec(g).get("id") not in ops)
+                  or (kind_of(g) == "drapery"
+                      and _rec(g).get("id") not in els))}
     if not frames:
         return []
     walls = [X.box_of(_mesh_points(g.mesh))
              for g in wall_groups(viewport, None, ("wall",))
              if id(g) in kept] + [X.box_of(_mesh_points(g.mesh))
                                   for g in new if kind_of(g) == "wall"]
-    free = X.freed(frames, walls, _mesh_points(viewport.scene.mesh))
+    free = X.freed(frames, walls, _mesh_points(viewport.scene.mesh),
+                   _plain_face_boxes(viewport))
     # a door is several groups (frame, leaf, glass): one free, all free
     eids = {_rec(g).get("id") for g in old if id(g) in free}
     return [g for g in old if id(g) in frames and _rec(g).get("id") in eids]
+
+
+def stray_copies(groups) -> list:
+    """The host's copies among ``groups``: moved from where they were built
+    while another group of the same element and part still stands there
+    (one moved with no twin in place is the element itself: left)."""
+    from . import edits
+    same: dict = {}
+    for g in groups:
+        r = _rec(g)
+        if r.get("id"):
+            same.setdefault((kind_of(g), r["id"], r.get("k", 0),
+                             r.get("floor")), []).append(g)
+    out = []
+    for gs in same.values():
+        if len(gs) < 2:
+            continue
+        try:
+            away = [g for g in gs if edits.motion(g) is not None]
+        except Exception:  # noqa: BLE001 — unsure: all left
+            continue
+        if len(away) < len(gs):
+            out += away
+    return out
 
 
 def build_sig(e: dict, layer, look: str, k: int, hide) -> str:
@@ -2230,6 +2323,13 @@ def building_swap(viewport, doc: dict, elevations, level_layer_of,
         new.append(g)
     old = [g for g in wall_groups(viewport, None, BUILT_KINDS)
            if id(g) not in kept and mine(g)]
+    if only is not None:
+        # a copy the host made (pasted, Move + Ctrl) wears its original's
+        # id: its own element is built new, the copy itself goes — else the
+        # two stood one on the other until the next whole build (22/12/2026)
+        old += stray_copies([g for g in wall_groups(viewport, None,
+                                                    BUILT_KINDS)
+                             if id(g) not in kept and not mine(g)])
     keep_locks(old, new)
     # the doors / windows of a wall EXPLODED in the host stay, as plain
     # groups (explode.py) — taken out of ``old``, their tag dropped
